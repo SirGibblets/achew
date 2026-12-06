@@ -42,7 +42,7 @@ You can take over at any point. Edit a chapter in the web UI and the agent sees 
 
 ## More things to ask
 
-- **Audit a library:** "Find books in my Audiobooks library with bad chapters, group them by problem, and suggest a fix for each." The agent uses your [Chapter Search](audit-library-with-chapter-search.md) rules, then works through the books you pick, one at a time.
+- **Audit a library:** "Find books in my Audiobooks library with bad chapters, group them by problem, and suggest a fix for each." The agent uses your [Chapter Search](audit-library-with-chapter-search.md) rules, then works through the books you pick, one at a time. In a big library, ask it to go one author or series at a time.
 - **Start from scratch:** "This book has no chapters. Detect them, use the ebook's table of contents for the titles, and show me the result." Paste the table of contents into the chat, and the agent adds it as a title reference.
 - **Review a book you're working on:** "I have a book open in Achew. Check the chapters it guessed, fix any that are wrong, but don't submit." (Or run `/mcp__achew__review_open_book` in Claude Code.)
 

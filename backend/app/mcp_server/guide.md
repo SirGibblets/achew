@@ -159,9 +159,11 @@ listening.
 ### Audit a library
 
 `find_books_needing_cleanup(library_id)` lists books matching the user's Chapter Search rules,
-with sample titles and why each matched. Work through them one at a time (only one book can be
-open): open, fix, preview, get approval, submit, `close_session`, next. Ask the user how much
-to batch approvals; never submit without one.
+with sample titles and why each matched. A big library can match hundreds: the first page then
+lists `top_authors` and `top_series`, so offer to go one author or series at a time (`author=`,
+`series=`; a series comes back in reading order). Work through them one at a time (only one
+book can be open): open, fix, preview, get approval, submit, `close_session`, next. Ask the user
+how much to batch approvals; never submit without one.
 
 ## Titles
 

@@ -27,6 +27,9 @@ async def run_search(
 
     Returns a list of matched books sorted alphabetically by name, each with:
       - id, name, author, series, series_sequence, subtitle, has_cover, is_ignored
+        (author is ABS's joined string; series/series_sequence are the first series)
+      - authors: every author's name
+      - series_list: every series as {name, sequence}
       - duration, num_audio_files
       - chapters: list of {title, start_time, end_time}
       - matched_rule_ids: list of rule IDs that caused the match
@@ -47,8 +50,10 @@ async def run_search(
                     "id": book["id"],
                     "name": book["name"],
                     "author": book.get("author"),
+                    "authors": book.get("authors", []),
                     "series": book.get("series"),
                     "series_sequence": book.get("series_sequence"),
+                    "series_list": book.get("series_list", []),
                     "subtitle": book.get("subtitle"),
                     "duration": book.get("duration"),
                     "num_audio_files": book.get("num_audio_files"),

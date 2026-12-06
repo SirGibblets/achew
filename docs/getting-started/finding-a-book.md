@@ -158,7 +158,7 @@ Conditions phrased as ***similar*** or ***similar to*** use fuzzy, case-insensit
 
 #### Book List (left panel)
 
-Shows every book that matched at least one rule, sorted alphabetically. Ignored books are hidden by default. Click a book to view its details in the right panel.
+Shows every book that matched at least one rule, sorted alphabetically (or in series order while [filtering by a series](#filtering-by-author-or-series)). Ignored books are hidden by default. Click a book to view its details in the right panel.
 
 #### Book Details (right panel)
 
@@ -168,11 +168,24 @@ Displays the selected book's chapter list, as well as the following:
 - **Ignore / Unignore:**  Marks the book so it is excluded from the results list.
 - **Start:**  Begins processing this book.
 
+Click an author's name or a series in the details to [filter the list](#filtering-by-author-or-series) by it.
+
+#### Filtering by author or series
+
+A big library can match hundreds of books. To work through them in smaller batches, use the **Author** and **Series** filters above the book list. Each lists the authors or series of the matched books with how many books each has, most first; type to search the list.
+
+- A book with several authors or series is listed under each of them.
+- Filtering by a series lists its books in series order.
+- Use both filters together to narrow the list to one author's books in one series.
+- Click **×** on a filter to clear it.
+
+Achew remembers each library's filters, along with the **Show ignored books** setting, in your browser. They stay set while you process books and come back, after you refresh the results or reload the page, and when you search the same library again (even with changed rules). Each library keeps its own. When no books are left in a filter, click **Show all results** to see the rest.
+
 ---
 
 ### Ignoring books
 
-Click **Ignore** in the right panel to mark a book as ignored. Ignored books are excluded from the results list for the current and future searches. To see ignored books, check **Show ignored books** in the top right. From there you can **Unignore** a book to include it in future searches.
+Click **Ignore** in the right panel to mark a book as ignored. Ignored books are excluded from the results list for the current and future searches. To see ignored books, check **Show ignored books** above the book list. From there you can **Unignore** a book to include it in future searches.
 
 Use this to mark books you have already processed or that you know do not need attention.
 
@@ -182,7 +195,7 @@ Use this to mark books you have already processed or that you know do not need a
 
 Achew caches chapter data from Audiobookshelf to speed up future searches. The first time you search a library, Achew performs a full sync that can take several minutes for large libraries. Subsequent searches are much faster.
 
-Changes you make to a book through Achew are automatically reflected in the cache. However, edits made directly in Audiobookshelf or through another tool are not tracked, and the cache will be out of date until you manually refresh it. Two ways to do this:
+Changes you make to a book through Achew are automatically reflected in the cache, and changes to a book's title, authors, or series in Audiobookshelf are picked up on the next search. However, chapter edits made directly in Audiobookshelf or through another tool are not tracked, and the cache will be out of date until you manually refresh it. Two ways to do this:
 
 - Click the **Clear Cache** at the bottom of the Search page. This forces a full re-sync of the entire library on the next search.
 - Click the <span style="font-size: 0.9em;">:lucide-rotate-cw:</span> **Refresh button** at the top of the Results page. This re-syncs only the books currently in the results list.
