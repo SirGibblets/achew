@@ -1,5 +1,7 @@
+import json
 import logging
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
@@ -8,6 +10,22 @@ import aiosqlite
 logger = logging.getLogger(__name__)
 
 DB_PATH = Path(__file__).parent.parent.parent / "config" / "chapter_search.db"
+
+# Columns that hold internal sync state and never leave this module
+_INTERNAL_COLUMNS = ("authors_json", "series_json", "listing_signature")
+
+
+@dataclass(frozen=True)
+class CachedListing:
+    """What the cache holds about a book, for deciding whether sync must download it again."""
+
+    name: str
+    author: Optional[str]
+    series: Optional[str]
+    series_sequence: Optional[str]
+    # The book's title, authors and series as the library listing last showed them; None for a
+    # book cached before the cache tracked it
+    listing_signature: Optional[str]
 
 
 @asynccontextmanager
@@ -76,6 +94,16 @@ async def init_db() -> None:
         if added_metadata_column:
             await db.execute("DELETE FROM books")
 
+        # Migration: add every author and series (the old columns hold only the first series) and
+        # the listing signature that lets sync notice metadata edited in ABS. These don't wipe the
+        # cache: the next sync fills them in from the library listing and downloads again only the
+        # books whose authors or series it can't tell from there (see sync.py).
+        for column in _INTERNAL_COLUMNS:
+            try:
+                await db.execute(f"ALTER TABLE books ADD COLUMN {column} TEXT")
+            except Exception:
+                pass  # Column already exists
+
         # Invalidate cached books previously recorded with NULL end_time to avoid
         # issues with duration-based search rules
         cursor = await db.execute(
@@ -101,26 +129,38 @@ async def upsert_book(
     num_audio_files: Optional[int],
     has_cover: bool,
     chapters: list[dict],
+    authors: list[str],
+    series_list: list[dict],
+    listing_signature: Optional[str] = None,
 ) -> None:
-    """Insert or update a book and its chapters."""
+    """Insert or update a book and its chapters.
+
+    `series_list` holds every series as {"name", "sequence"}; `series`/`series_sequence` are its
+    first entry. The metadata comes from a full item download, so it replaces what was cached
+    (an author or series removed in ABS goes too). `listing_signature` is kept when None, for
+    re-downloads that don't come from the library listing."""
     async with _get_db() as db:
         await db.execute(
             """
             INSERT INTO books (
                 id, library_id, name, author, series, series_sequence,
-                subtitle, duration, num_audio_files, has_cover
+                subtitle, duration, num_audio_files, has_cover,
+                authors_json, series_json, listing_signature
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 library_id=excluded.library_id,
                 name=excluded.name,
-                author=COALESCE(excluded.author, author),
-                series=COALESCE(excluded.series, series),
-                series_sequence=COALESCE(excluded.series_sequence, series_sequence),
-                subtitle=COALESCE(excluded.subtitle, subtitle),
+                author=excluded.author,
+                series=excluded.series,
+                series_sequence=excluded.series_sequence,
+                subtitle=excluded.subtitle,
                 duration=COALESCE(excluded.duration, duration),
                 num_audio_files=COALESCE(excluded.num_audio_files, num_audio_files),
-                has_cover=excluded.has_cover
+                has_cover=excluded.has_cover,
+                authors_json=excluded.authors_json,
+                series_json=excluded.series_json,
+                listing_signature=COALESCE(excluded.listing_signature, listing_signature)
             """,
             (
                 id,
@@ -133,6 +173,9 @@ async def upsert_book(
                 duration,
                 num_audio_files,
                 int(has_cover),
+                json.dumps(authors),
+                json.dumps(series_list),
+                listing_signature,
             ),
         )
         # Replace chapters entirely
@@ -144,11 +187,63 @@ async def upsert_book(
         await db.commit()
 
 
-async def get_cached_book_ids(library_id: str) -> set[str]:
-    """Return the set of book IDs already cached for a library."""
+async def get_cached_listings(library_id: str) -> dict[str, CachedListing]:
+    """Return what the cache holds about each of a library's books, by book ID."""
     async with _get_db() as db:
-        async with db.execute("SELECT id FROM books WHERE library_id = ?", (library_id,)) as cursor:
-            return {row["id"] async for row in cursor}
+        async with db.execute(
+            """SELECT id, name, author, series, series_sequence, listing_signature
+               FROM books WHERE library_id = ?""",
+            (library_id,),
+        ) as cursor:
+            return {
+                row["id"]: CachedListing(
+                    name=row["name"],
+                    author=row["author"],
+                    series=row["series"],
+                    series_sequence=row["series_sequence"],
+                    listing_signature=row["listing_signature"],
+                )
+                async for row in cursor
+            }
+
+
+async def set_listing_metadata(entries: list[tuple[str, list[str], list[dict], str]]) -> None:
+    """Record (book_id, authors, series_list, listing_signature) for books that sync didn't need
+    to download again."""
+    if not entries:
+        return
+    async with _get_db() as db:
+        await db.executemany(
+            "UPDATE books SET authors_json = ?, series_json = ?, listing_signature = ? WHERE id = ?",
+            [
+                (json.dumps(authors), json.dumps(series_list), signature, book_id)
+                for book_id, authors, series_list, signature in entries
+            ],
+        )
+        await db.commit()
+
+
+def _decode_book(row: aiosqlite.Row) -> dict:
+    """Turn a books row into the dict callers see: lists for authors and series, bools for flags."""
+    book = dict(row)
+    authors_json = book.get("authors_json")
+    series_json = book.get("series_json")
+    for column in _INTERNAL_COLUMNS:
+        book.pop(column, None)
+    if authors_json is not None:
+        book["authors"] = json.loads(authors_json)
+    else:
+        # Cached before the lists existed and not synced since: ABS joins author names with ", "
+        book["authors"] = [a.strip() for a in (book.get("author") or "").split(",") if a.strip()]
+    if series_json is not None:
+        book["series_list"] = json.loads(series_json)
+    else:
+        book["series_list"] = (
+            [{"name": book["series"], "sequence": book.get("series_sequence")}] if book.get("series") else []
+        )
+    book["is_ignored"] = bool(book["is_ignored"])
+    book["has_cover"] = bool(book["has_cover"])
+    return book
 
 
 async def get_books_for_library(library_id: str) -> list[dict]:
@@ -162,7 +257,7 @@ async def get_books_for_library(library_id: str) -> list[dict]:
                ORDER BY b.name""",
             (library_id,),
         ) as cursor:
-            books = [dict(row) for row in await cursor.fetchall()]
+            books = [_decode_book(row) for row in await cursor.fetchall()]
 
         for book in books:
             async with db.execute(
@@ -170,8 +265,6 @@ async def get_books_for_library(library_id: str) -> list[dict]:
                 (book["id"],),
             ) as cursor:
                 book["chapters"] = [dict(row) for row in await cursor.fetchall()]
-            book["is_ignored"] = bool(book["is_ignored"])
-            book["has_cover"] = bool(book["has_cover"])
 
     return books
 
@@ -199,14 +292,12 @@ async def get_book(book_id: str) -> Optional[dict]:
             row = await cursor.fetchone()
         if not row:
             return None
-        book = dict(row)
+        book = _decode_book(row)
         async with db.execute(
             "SELECT title, start_time, end_time FROM chapters WHERE book_id = ? ORDER BY position",
             (book_id,),
         ) as cursor:
             book["chapters"] = [dict(r) for r in await cursor.fetchall()]
-        book["is_ignored"] = bool(book["is_ignored"])
-        book["has_cover"] = bool(book["has_cover"])
     return book
 
 

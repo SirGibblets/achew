@@ -1,20 +1,23 @@
 """ABS library sync service for Chapter Search.
 
 Fetches book metadata and chapter data from ABS, storing it in the local SQLite cache.
-Books already in the cache are skipped; only new books are fetched. Use "Clear Cache" to
-force a full re-sync (e.g. after editing chapters directly in Audiobookshelf).
+Books already in the cache are skipped unless the library listing shows their title, authors or
+series changed; only new or changed books are fetched. Chapter edits made directly in
+Audiobookshelf don't show in the listing: use "Clear Cache" (or Refresh on the results page) to
+force a re-sync.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from typing import Callable, Optional
 
 import aiohttp
 
 from ...core.config import get_app_config
-from .database import get_cached_book_ids, upsert_book
+from .database import CachedListing, get_cached_listings, set_listing_metadata, upsert_book
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +48,8 @@ async def sync_library(
     """
     Sync a library's chapter data to the local SQLite cache.
 
-    Books already in the cache are skipped. Clear the cache to force a full re-sync.
+    Books already in the cache are skipped unless their title, authors or series changed in ABS.
+    Clear the cache to force a full re-sync.
 
     Args:
         library_id: ABS library ID
@@ -55,7 +59,7 @@ async def sync_library(
     Returns:
         (synced_count, skipped_count) — books fetched vs. already cached
     """
-    cached_ids = await get_cached_book_ids(library_id)
+    cached = await get_cached_listings(library_id)
 
     async with aiohttp.ClientSession() as session:
         # Phase 1: collect all item IDs from ABS
@@ -63,8 +67,9 @@ async def sync_library(
         if cancel_event.is_set():
             return 0, 0
 
-        # Phase 2: filter to items not already cached
-        items_to_fetch = [item for item in all_items if item["id"] not in cached_ids]
+        # Phase 2: filter to items that are new or changed
+        items_to_fetch, unchanged = _plan_fetches(all_items, cached)
+        await set_listing_metadata(unchanged)
         skipped = len(all_items) - len(items_to_fetch)
         total = len(items_to_fetch)
 
@@ -129,17 +134,7 @@ async def _fetch_all_library_items(
             break
 
         results = data.get("results", [])
-        for item in results:
-            # Only include audiobooks (must have audio files)
-            if item.get("media", {}).get("numAudioFiles", 0) > 0:
-                all_items.append(
-                    {
-                        "id": item["id"],
-                        "name": item.get("media", {}).get("metadata", {}).get("title", ""),
-                        "author": _extract_author(item.get("media", {}).get("metadata", {})),
-                        "series": _extract_series(item),
-                    }
-                )
+        all_items.extend(entry for entry in map(_listing_entry, results) if entry is not None)
 
         total_items = data.get("total", 0)
         fetched_so_far = (page + 1) * PAGE_SIZE
@@ -150,6 +145,26 @@ async def _fetch_all_library_items(
         page += 1
 
     return all_items
+
+
+def _listing_entry(item: dict) -> Optional[dict]:
+    """What sync needs from one library-listing item, or None if it isn't an audiobook."""
+    media = item.get("media", {})
+    if media.get("numAudioFiles", 0) <= 0:
+        return None
+    metadata = media.get("metadata", {})
+    name = metadata.get("title") or ""
+    # The listing is minified: authors and series come only as ABS's ", "-joined strings,
+    # which can't be split reliably (a series name can contain ", ")
+    author_name = metadata.get("authorName") or ""
+    series_name = metadata.get("seriesName") or ""
+    return {
+        "id": item["id"],
+        "name": name,
+        "author_name": author_name,
+        "series_name": series_name,
+        "signature": json.dumps([name, author_name, series_name]),
+    }
 
 
 async def _fetch_and_cache_book(
@@ -171,9 +186,17 @@ async def _fetch_and_cache_book(
         logger.warning(f"Error fetching book {book_id}: {e}")
         return
 
+    await _cache_book(library_id, item, data)
+
+
+async def _cache_book(library_id: str, item: dict, data: dict) -> None:
+    """Store a full (expanded) item from ABS; `item` is its listing entry, or just {"id"}."""
+    book_id = item["id"]
     media = data.get("media", {})
     metadata = media.get("metadata", {})
     chapters_raw = media.get("chapters", [])
+    authors = _extract_authors(metadata)
+    series_list = _extract_series_list(metadata)
 
     chapters = [
         {
@@ -194,14 +217,17 @@ async def _fetch_and_cache_book(
         id=book_id,
         library_id=library_id,
         name=metadata.get("title", item.get("name", "")),
-        author=_extract_author(metadata) or item.get("author"),
-        series=_extract_series_from_metadata(metadata) or item.get("series"),
-        series_sequence=_extract_series_sequence_from_metadata(metadata),
+        author=metadata.get("authorName") or ", ".join(authors) or None,
+        series=series_list[0]["name"] if series_list else None,
+        series_sequence=series_list[0]["sequence"] if series_list else None,
         subtitle=metadata.get("subtitle"),
         duration=duration,
         num_audio_files=num_audio_files,
         has_cover=has_cover,
         chapters=chapters,
+        authors=authors,
+        series_list=series_list,
+        listing_signature=item.get("signature"),
     )
 
 
@@ -235,31 +261,73 @@ async def sync_specific_books(
     return completed
 
 
-def _extract_author(metadata: dict) -> Optional[str]:
-    """Return author name, handling both the legacy `authorName` string and the new `authors` list."""
-    author_name = metadata.get("authorName")
-    if author_name:
-        return author_name
+def _plan_fetches(
+    items: list[dict], cached: dict[str, CachedListing]
+) -> tuple[list[dict], list[tuple[str, list[str], list[dict], str]]]:
+    """Split the listing into books to download and cached books whose listing data can be
+    recorded without a download.
+
+    Returns (items_to_fetch, unchanged) where `unchanged` holds (book_id, authors, series_list,
+    listing_signature) for books cached before the listing signature existed."""
+    to_fetch: list[dict] = []
+    unchanged: list[tuple[str, list[str], list[dict], str]] = []
+    for item in items:
+        entry = cached.get(item["id"])
+        if entry is None:
+            to_fetch.append(item)
+        elif entry.listing_signature is None:
+            lists = _lists_from_listing(item, entry)
+            if lists is None:
+                to_fetch.append(item)
+            else:
+                unchanged.append((item["id"], lists[0], lists[1], item["signature"]))
+        elif entry.listing_signature != item["signature"]:
+            to_fetch.append(item)
+    return to_fetch, unchanged
+
+
+def _lists_from_listing(item: dict, cached: CachedListing) -> Optional[tuple[list[str], list[dict]]]:
+    """Authors and series of a book cached before the cache stored them as lists, worked out from
+    its cached first series and the listing's strings when they leave no doubt. None means the
+    book must be downloaded again: it has several authors or series (whose joined names can't be
+    split safely), or its title, authors or series changed."""
+    author_name = item["author_name"]
+    series_name = item["series_name"]
+    if item["name"] != cached.name or author_name != (cached.author or "") or ", " in author_name:
+        return None
+    authors = [author_name] if author_name else []
+    if not series_name:
+        return (authors, []) if cached.series is None else None
+    if cached.series is None:
+        return None
+    first = {"name": cached.series, "sequence": cached.series_sequence or None}
+    # ABS's seriesName is each series as "Name #sequence" (or just "Name"), joined with ", "
+    if series_name != _format_series(first):
+        return None
+    return authors, [first]
+
+
+def _format_series(series: dict) -> str:
+    return f"{series['name']} #{series['sequence']}" if series.get("sequence") else series["name"]
+
+
+def _extract_authors(metadata: dict) -> list[str]:
+    """Every author's name. A full item lists them; ABS joins `authorName` with ", " as a fallback."""
     authors = metadata.get("authors")
-    if authors and isinstance(authors, list) and authors:
-        return authors[0].get("name")
-    return None
+    if isinstance(authors, list) and authors:
+        return [a["name"] for a in authors if isinstance(a, dict) and a.get("name")]
+    return [a.strip() for a in (metadata.get("authorName") or "").split(",") if a.strip()]
 
 
-def _extract_series(item: dict) -> Optional[str]:
-    metadata = item.get("media", {}).get("metadata", {})
-    return _extract_series_from_metadata(metadata)
-
-
-def _extract_series_from_metadata(metadata: dict) -> Optional[str]:
-    series_list = metadata.get("series")
-    if series_list and isinstance(series_list, list) and series_list:
-        return series_list[0].get("name")
-    return metadata.get("seriesName")
-
-
-def _extract_series_sequence_from_metadata(metadata: dict) -> Optional[str]:
-    series_list = metadata.get("series")
-    if series_list and isinstance(series_list, list) and series_list:
-        return series_list[0].get("sequence")
-    return None
+def _extract_series_list(metadata: dict) -> list[dict]:
+    """Every series as {"name", "sequence"}, in ABS's order (the sequence is None when unset)."""
+    series = metadata.get("series")
+    if isinstance(series, dict):
+        series = [series]
+    if not isinstance(series, list):
+        return []
+    return [
+        {"name": s["name"], "sequence": s.get("sequence") or None}
+        for s in series
+        if isinstance(s, dict) and s.get("name")
+    ]

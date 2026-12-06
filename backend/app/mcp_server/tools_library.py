@@ -7,7 +7,8 @@ import logging
 import re
 import time
 import unicodedata
-from typing import Annotated, Any, Dict, List, Optional
+from collections import Counter
+from typing import Annotated, Any, Callable, Dict, List, Optional
 
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -42,6 +43,10 @@ READ_ONLY_REMOTE = ToolAnnotations(read_only_hint=True, open_world_hint=True)
 
 # Chapter titles shown per matched book, enough to judge what's wrong with them
 SAMPLE_TITLES = 6
+
+# Authors and series listed with a Chapter Search result longer than a page, so the agent can
+# offer to work through the books one author or series at a time
+TOP_GROUPS = 10
 
 # ABS matches search text literally, so "No Man's Land" misses "No Man’s Land". Queries are
 # retried with quotes and dashes folded both ways and accents removed, then, failing that, with
@@ -202,6 +207,37 @@ def _rule_names(ruleset: RuleSet) -> Dict[str, str]:
     return names
 
 
+def _name_matches(names: List[str], wanted: str) -> bool:
+    """Whether any name holds `wanted` as whole words, ignoring case, accents and punctuation
+    ("quill" finds "Mara Quill", "ann" doesn't find "Joanne")."""
+    needle = f" {_comparable(wanted)} "
+    return any(needle in f" {_comparable(name)} " for name in names)
+
+
+def _series_names(book: Dict[str, Any]) -> List[str]:
+    return [s["name"] for s in book.get("series_list") or []]
+
+
+def _series_labels(book: Dict[str, Any]) -> List[str]:
+    return [f"{s['name']} #{s['sequence']}" if s.get("sequence") else s["name"] for s in book.get("series_list") or []]
+
+
+def _sequence_in(book: Dict[str, Any], series: str) -> float:
+    """The book's number in the first of its series that `series` matches; unnumbered books go last."""
+    for entry in book.get("series_list") or []:
+        if _name_matches([entry["name"]], series):
+            found = re.match(r"\s*(\d+(?:\.\d+)?)", entry.get("sequence") or "")
+            return float(found.group(1)) if found else float("inf")
+    return float("inf")
+
+
+def _top_groups(books: List[Dict[str, Any]], names: Callable[[Dict[str, Any]], List[str]]) -> List[Dict[str, Any]]:
+    counts: Counter[str] = Counter()
+    for book in books:
+        counts.update(set(names(book)))
+    return [{"name": name, "books": count} for name, count in counts.most_common(TOP_GROUPS)]
+
+
 def _enabled_rules(ruleset: RuleSet) -> List[str]:
     if not ruleset.enabled:
         return []
@@ -295,6 +331,14 @@ def register(server: MCPServer) -> None:
         offset: Annotated[int, Field(ge=0, description="Skip this many matches (for paging)")] = 0,
         limit: Annotated[int, Field(ge=1, le=100, description="Matches to return")] = 25,
         include_ignored: Annotated[bool, Field(description="Include books the user marked as ignored")] = False,
+        author: Annotated[
+            Optional[str],
+            Field(description="Only books by an author whose name contains these words (case and accents ignored)"),
+        ] = None,
+        series: Annotated[
+            Optional[str],
+            Field(description="Only books in a series whose name contains these words, ordered by their number in it"),
+        ] = None,
         refresh: Annotated[
             bool,
             Field(description="Re-download every book's chapters first (after chapters were edited outside Achew)"),
@@ -306,7 +350,9 @@ def register(server: MCPServer) -> None:
 
         The first run downloads every book's chapter list, which can take minutes on a big library. If it isn't
         done within timeout_seconds the result has `busy: true`; call again with the same library_id to keep
-        waiting. Results are reused for 15 minutes, so paging with offset is cheap."""
+        waiting. Results are reused for 15 minutes, so paging with offset and filtering by author or series are
+        cheap. A first page of a longer result lists `top_authors` and `top_series` with their match counts, for
+        working through a big library one author or series at a time."""
         _require_abs()
 
         scan = _scans.get(library_id)
@@ -344,7 +390,15 @@ def register(server: MCPServer) -> None:
 
         ruleset = load_ruleset()
         names = _rule_names(ruleset)
-        matches = [b for b in scan.results or [] if include_ignored or not b.get("is_ignored")]
+        candidates = [b for b in scan.results or [] if include_ignored or not b.get("is_ignored")]
+        matches = [
+            b
+            for b in candidates
+            if (not author or _name_matches(b.get("authors") or [], author))
+            and (not series or _name_matches(_series_names(b), series))
+        ]
+        if series:
+            matches.sort(key=lambda b: _sequence_in(b, series))
         page = matches[offset : offset + limit]
         books = []
         for book in page:
@@ -354,7 +408,7 @@ def register(server: MCPServer) -> None:
                     "item_id": book["id"],
                     "title": book["name"],
                     "author": book.get("author"),
-                    "series": book.get("series"),
+                    "series": _series_labels(book) or None,
                     "length": fmt_duration(book["duration"]) if book.get("duration") else None,
                     "chapters": len(chapters),
                     "matched_rules": [names.get(rule_id, rule_id) for rule_id in book.get("matched_rule_ids", [])],
@@ -362,12 +416,19 @@ def register(server: MCPServer) -> None:
                     "ignored": book.get("is_ignored") or None,
                 }
             )
-        return result(
-            {
-                "rules": _enabled_rules(ruleset),
-                "matched": len(matches),
-                "offset": offset,
-                "books": books,
-                "next_offset": offset + limit if offset + limit < len(matches) else None,
-            }
-        )
+        payload: Dict[str, Any] = {
+            "rules": _enabled_rules(ruleset),
+            "matched": len(matches),
+            "offset": offset,
+            "books": books,
+            "next_offset": offset + limit if offset + limit < len(matches) else None,
+        }
+        if offset == 0 and len(matches) > limit:
+            payload["top_authors"] = _top_groups(matches, lambda b: b.get("authors") or [])
+            payload["top_series"] = _top_groups(matches, _series_names)
+        if (author or series) and not matches and candidates:
+            payload["next"] = (
+                f"None of the {len(candidates)} matched books fit the author/series filter; call again without it "
+                "to see which authors and series have matches."
+            )
+        return result(payload)

@@ -1,5 +1,7 @@
 import { writable } from 'svelte/store';
 import { WebSocketManager } from '../utils/websocket';
+import { applyFilters, loadView, NO_FILTERS, saveView } from '../utils/chapterSearchFilters';
+import type { FilterKind, ResultFilters, ResultSeries } from '../utils/chapterSearchFilters';
 import type { RuleSet } from '../types/rules';
 
 const WS_BASE = window.location.origin.replace(/^http/, 'ws').replace(/^https/, 'wss');
@@ -13,8 +15,10 @@ interface SearchResultBook {
   id: string;
   name: string;
   author?: string;
+  authors?: string[];
   series?: string;
   series_sequence?: string;
+  series_list?: ResultSeries[];
   subtitle?: string;
   duration?: number;
   num_audio_files?: number;
@@ -38,11 +42,18 @@ interface ChapterSearchState {
   currentTask: string | null;
   progress: SearchProgress | null;
   count: number;
+  /** The library the results are from (null before any results) */
+  libraryId: string | null;
   libraryName: string | null;
   results: SearchResultBook[];
   stats: unknown;
   highlightedBookId: string | null;
   showIgnored: boolean;
+  /**
+   * This browser's author/series filters on the results. They and `showIgnored` are saved per
+   * library (`saveView`), so they come back after a page reload or a new search of that library.
+   */
+  filters: ResultFilters;
 }
 
 interface PageMessage {
@@ -58,11 +69,13 @@ function createChapterSearchStore() {
     currentTask: null,
     progress: null,
     count: 0,
+    libraryId: null,
     libraryName: null,
     results: [],
     stats: null,
     highlightedBookId: null,
     showIgnored: false,
+    filters: NO_FILTERS,
   });
 
   let ws: WebSocketManager | null = null;
@@ -90,8 +103,10 @@ function createChapterSearchStore() {
             rootRuleset: (state.root_ruleset as RuleSet | null | undefined) ?? null,
             results: [],
             count: 0,
+            libraryId: null,
             libraryName: null,
             highlightedBookId: null,
+            filters: NO_FILTERS,
           }));
         } else if (page === 'searching') {
           update((s) => ({
@@ -109,15 +124,20 @@ function createChapterSearchStore() {
           }));
         } else if (page === 'results') {
           const results = (state.results as SearchResultBook[] | undefined) ?? [];
-          const firstNonIgnored = results.find((b) => !b.is_ignored) ?? null;
+          const libraryId = (state.library_id as string | null | undefined) ?? null;
           update((s) => {
-            const alreadyOnResults = s.page === 'results';
+            const alreadyOnResults = s.page === 'results' && s.libraryId === libraryId;
+            // Arriving at results (a search, a refresh, a page reload) restores the library's saved view
+            const view = alreadyOnResults ? { filters: s.filters, showIgnored: s.showIgnored } : loadView(libraryId);
+            const shown = applyFilters(results, view.filters);
+            const firstNonIgnored = shown.find((b) => !b.is_ignored) ?? null;
             const prevBookStillExists =
-              alreadyOnResults && s.highlightedBookId != null && results.some((b) => b.id === s.highlightedBookId);
+              alreadyOnResults && s.highlightedBookId != null && shown.some((b) => b.id === s.highlightedBookId);
             return {
               ...s,
               page: 'results',
               count: (state.count as number | undefined) ?? 0,
+              libraryId,
               libraryName: (state.library_name as string | null | undefined) ?? null,
               results,
               rootRuleset: (state.root_ruleset as RuleSet | null | undefined) ?? s.rootRuleset,
@@ -126,7 +146,8 @@ function createChapterSearchStore() {
                 : firstNonIgnored
                   ? firstNonIgnored.id
                   : null,
-              showIgnored: alreadyOnResults ? s.showIgnored : false,
+              showIgnored: view.showIgnored,
+              filters: view.filters,
             };
           });
         }
@@ -216,13 +237,15 @@ function createChapterSearchStore() {
 
   function setShowIgnored(show: boolean) {
     update((s) => {
+      saveView(s.libraryId, { filters: s.filters, showIgnored: show });
       const newState = { ...s, showIgnored: show };
       if (!show && s.highlightedBookId) {
-        const highlighted = s.results.find((b) => b.id === s.highlightedBookId);
+        const shown = applyFilters(s.results, s.filters);
+        const highlighted = shown.find((b) => b.id === s.highlightedBookId);
         if (highlighted && highlighted.is_ignored) {
-          const idx = s.results.findIndex((b) => b.id === s.highlightedBookId);
-          const after = s.results.slice(idx + 1).find((b) => !b.is_ignored);
-          const before = s.results
+          const idx = shown.findIndex((b) => b.id === s.highlightedBookId);
+          const after = shown.slice(idx + 1).find((b) => !b.is_ignored);
+          const before = shown
             .slice(0, idx)
             .reverse()
             .find((b) => !b.is_ignored);
@@ -230,6 +253,25 @@ function createChapterSearchStore() {
         }
       }
       return newState;
+    });
+  }
+
+  /** Filter the results by one author or series (null clears it), keeping the highlighted book if it's still listed. */
+  function setFilter(kind: FilterKind, value: string | null) {
+    update((s) => {
+      const filters = { ...s.filters, [kind]: value };
+      saveView(s.libraryId, { filters, showIgnored: s.showIgnored });
+      const shown = applyFilters(s.results, filters);
+      const listed = s.showIgnored ? shown : shown.filter((b) => !b.is_ignored);
+      const keep = s.highlightedBookId != null && listed.some((b) => b.id === s.highlightedBookId);
+      return { ...s, filters, highlightedBookId: keep ? s.highlightedBookId : (listed[0]?.id ?? null) };
+    });
+  }
+
+  function clearFilters() {
+    update((s) => {
+      saveView(s.libraryId, { filters: NO_FILTERS, showIgnored: s.showIgnored });
+      return { ...s, filters: NO_FILTERS };
     });
   }
 
@@ -247,6 +289,8 @@ function createChapterSearchStore() {
     clearCache,
     setHighlightedBook,
     setShowIgnored,
+    setFilter,
+    clearFilters,
   };
 }
 

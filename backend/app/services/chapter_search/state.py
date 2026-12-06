@@ -27,7 +27,7 @@ class ChapterSearchState:
     State is page-scoped and pushed to all connected WebSocket clients:
       landing   → {libraries, root_ruleset}
       searching → {current_task, progress}
-      results   → {count, library_name, results}
+      results   → {count, library_id, library_name, results}
     """
 
     _instance = None
@@ -122,6 +122,8 @@ class ChapterSearchState:
                 "page": "results",
                 "state": {
                     "count": len(self.results) if self.results else 0,
+                    # The browser keeps its results filters per library
+                    "library_id": self.selected_library_id,
                     "library_name": self.selected_library_name,
                     "results": self.results or [],
                     "root_ruleset": ruleset.model_dump(),

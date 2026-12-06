@@ -47,6 +47,10 @@
         </li>
         <li>Review the matched books. Click any book to see its chapter list.</li>
         <li>
+          To work through a long list in smaller batches, narrow it with the <strong>Author</strong> and
+          <strong>Series</strong> filters, or click an author or series in a book's details.
+        </li>
+        <li>
           Click <strong>Start</strong> to begin processing that book, or <strong>Ignore</strong> to hide it from future results.
         </li>
       </ol>
@@ -76,10 +80,11 @@
         be much faster.
       </p>
       <p>
-        This synced data will always be updated with any changes you make to your books through Achew. However, be aware
-        that there is currently no way to effectively track external chapter changes. If you edit a book's chapters
-        through another tool or directly in Audiobookshelf, Achew's synced data will be out of date and search results
-        might be inaccurate. As a workaround, you have two options:
+        This synced data will always be updated with any changes you make to your books through Achew, and changes to a
+        book's title, authors or series in Audiobookshelf are picked up on the next search. However, be aware that there
+        is currently no way to effectively track external chapter changes. If you edit a book's chapters through another
+        tool or directly in Audiobookshelf, Achew's synced data will be out of date and search results might be
+        inaccurate. As a workaround, you have two options:
       </p>
       <ul>
         <li>

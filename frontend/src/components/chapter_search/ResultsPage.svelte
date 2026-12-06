@@ -9,7 +9,17 @@
   import { session } from '../../stores/session';
   import { formatDuration } from '../../utils/format';
   import SeriesPill from '../SeriesPill.svelte';
+  import FilterPicker from './FilterPicker.svelte';
   import { autoRuleName, autoRuleSetName } from './ruleUtils';
+  import {
+    applyFilters,
+    bookAuthors,
+    bookSeries,
+    filterOptions,
+    bookSubtitle,
+    hasFilters,
+  } from '../../utils/chapterSearchFilters';
+  import type { ResultSeries } from '../../utils/chapterSearchFilters';
   import type { Rule, RuleSet } from '../../types/rules';
 
   interface ResultChapter {
@@ -21,8 +31,10 @@
     id: string;
     name: string;
     author?: string;
+    authors?: string[];
     series?: string;
     series_sequence?: string;
+    series_list?: ResultSeries[];
     subtitle?: string;
     duration?: number;
     num_audio_files?: number;
@@ -82,13 +94,28 @@
   let libraryName = $derived($chapterSearch.libraryName);
   let highlightedId = $derived($chapterSearch.highlightedBookId);
   let showIgnored = $derived($chapterSearch.showIgnored);
+  let filters = $derived($chapterSearch.filters);
+  let filtering = $derived(hasFilters(filters));
 
-  let ignoredCount = $derived(results.filter((b) => b.is_ignored).length);
+  // The results the author/series filters keep (in series order when filtering by series)
+  let filtered = $derived(applyFilters(results, filters));
+
+  let ignoredCount = $derived(filtered.filter((b) => b.is_ignored).length);
   let hasIgnored = $derived(ignoredCount > 0);
 
-  let visibleResults = $derived(showIgnored ? results : results.filter((b) => !b.is_ignored));
+  let visibleResults = $derived(showIgnored ? filtered : filtered.filter((b) => !b.is_ignored));
 
-  let highlightedBook = $derived(results.find((b) => b.id === highlightedId) || visibleResults[0] || null);
+  // A book just ignored stays open (so it can be unignored) though it leaves the list
+  let highlightedBook = $derived(filtered.find((b) => b.id === highlightedId) || visibleResults[0] || null);
+
+  let authorOptions = $derived(filterOptions(results, 'author', filters, showIgnored));
+  let seriesOptions = $derived(filterOptions(results, 'series', filters, showIgnored));
+
+  let filterDescription = $derived(
+    [filters.author != null ? `by ${filters.author}` : '', filters.series != null ? `in ${filters.series}` : '']
+      .filter(Boolean)
+      .join(' '),
+  );
 
   function selectBook(bookId: string) {
     chapterSearch.setHighlightedBook(bookId);
@@ -163,6 +190,7 @@
     </button>
     <div class="count-row">
       <span class="result-count">
+        {#if filtering}{filtered.length} of{/if}
         {count} book{count === 1 ? '' : 's'} matched
         {#if libraryName}<span class="library-name">in {libraryName}</span>{/if}
       </span>
@@ -175,13 +203,34 @@
         <RotateCw size="12" />
       </button>
     </div>
-    {#if hasIgnored}
-      <label class="show-ignored">
-        <input type="checkbox" checked={showIgnored} onchange={handleShowIgnoredChange} />
-        Show {ignoredCount} ignored book{ignoredCount === 1 ? '' : 's'}
-      </label>
-    {/if}
   </div>
+
+  {#if results.length > 0}
+    <div class="filter-row">
+      <FilterPicker
+        label="Author"
+        noun="authors"
+        options={authorOptions}
+        value={filters.author}
+        onchange={(value) => chapterSearch.setFilter('author', value)}
+      />
+      {#if seriesOptions.length > 0}
+        <FilterPicker
+          label="Series"
+          noun="series"
+          options={seriesOptions}
+          value={filters.series}
+          onchange={(value) => chapterSearch.setFilter('series', value)}
+        />
+      {/if}
+      {#if hasIgnored}
+        <label class="show-ignored">
+          <input type="checkbox" checked={showIgnored} onchange={handleShowIgnoredChange} />
+          Show {ignoredCount} ignored book{ignoredCount === 1 ? '' : 's'}
+        </label>
+      {/if}
+    </div>
+  {/if}
 
   <!-- Main two-panel layout -->
   <div class="panels" bind:this={panelsEl} style={panelMaxHeight ? `--panel-max-h: ${panelMaxHeight}` : ''}>
@@ -189,9 +238,14 @@
     <div class="left-panel">
       {#if visibleResults.length === 0}
         <div class="empty-state">
-          {#if results.length > 0}
-            <p>All results are hidden.</p>
+          {#if filtered.length > 0}
+            <p>All results{filtering ? ` ${filterDescription}` : ''} are ignored.</p>
             <p class="hint">Check "Show ignored books" to see them.</p>
+          {:else if filtering}
+            <p>No books left {filterDescription}.</p>
+            <button class="btn btn-secondary clear-filters-btn" onclick={() => chapterSearch.clearFilters()}>
+              Show all results
+            </button>
           {:else}
             <p>No books matched your rules.</p>
           {/if}
@@ -203,7 +257,7 @@
             <!-- svelte-ignore a11y_no_static_element_interactions -->
             <div
               class="book-item"
-              class:highlighted={book.id === highlightedId}
+              class:highlighted={book.id === highlightedBook?.id}
               class:is-ignored={book.is_ignored}
               data-book-id={book.id}
               onclick={() => selectBook(book.id)}
@@ -218,7 +272,7 @@
               <div class="book-meta">
                 <span class="book-title">{book.name}</span>
                 <span class="book-sub">
-                  {[book.author, book.series].filter(Boolean).join(' • ') || '—'}
+                  {bookSubtitle(book, filters.series)}
                 </span>
               </div>
             </div>
@@ -248,6 +302,21 @@
             {#if highlightedBook.subtitle}
               <span class="detail-subtitle" title={highlightedBook.subtitle}>{highlightedBook.subtitle}</span>
             {/if}
+            {#if bookAuthors(highlightedBook).length > 0}
+              {@const authors = bookAuthors(highlightedBook)}
+              <span class="detail-authors">
+                by
+                {#each authors as name, i (name)}
+                  <button
+                    type="button"
+                    class="author-link"
+                    class:active={filters.author === name}
+                    onclick={() => chapterSearch.setFilter('author', name)}
+                    use:tooltip={`Show only books by ${name}`}>{name}</button
+                  >{#if i < authors.length - 1},{/if}
+                {/each}
+              </span>
+            {/if}
             <div class="detail-pills">
               {#if highlightedBook.duration}
                 <span class="detail-pill">{formatDuration(highlightedBook.duration)}</span>
@@ -255,9 +324,16 @@
               {#if (highlightedBook.num_audio_files ?? 0) > 1}
                 <span class="detail-pill">{highlightedBook.num_audio_files} files</span>
               {/if}
-              {#if highlightedBook.series}
-                <SeriesPill name={highlightedBook.series} sequence={highlightedBook.series_sequence} themed={false} />
-              {/if}
+              {#each bookSeries(highlightedBook) as entry (entry.name)}
+                <button
+                  type="button"
+                  class="series-filter"
+                  onclick={() => chapterSearch.setFilter('series', entry.name)}
+                  use:tooltip={`Show only books in ${entry.name}`}
+                >
+                  <SeriesPill name={entry.name} sequence={entry.sequence} themed={filters.series === entry.name} />
+                </button>
+              {/each}
             </div>
           </div>
         </div>
@@ -373,6 +449,13 @@
     color: var(--text-primary);
   }
 
+  .filter-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
   .show-ignored {
     display: flex;
     align-items: center;
@@ -381,6 +464,10 @@
     color: var(--text-secondary);
     cursor: pointer;
     margin-left: auto;
+  }
+
+  .clear-filters-btn {
+    margin-top: 0.75rem;
   }
 
   .book-list {
@@ -534,6 +621,44 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .detail-authors {
+    font-size: 0.8125rem;
+    color: var(--text-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .author-link {
+    padding: 0;
+    background: none;
+    border: none;
+    font: inherit;
+    color: var(--text-primary);
+    cursor: pointer;
+  }
+  .author-link:hover {
+    text-decoration: underline;
+  }
+  .author-link.active {
+    font-weight: 600;
+  }
+
+  .series-filter {
+    display: inline-flex;
+    max-width: 100%;
+    min-width: 0;
+    padding: 0;
+    background: none;
+    border: none;
+    font: inherit;
+    cursor: pointer;
+    border-radius: 100px;
+  }
+  .series-filter:hover :global(.series-pill) {
+    border-color: var(--text-secondary);
   }
 
   .detail-pills {

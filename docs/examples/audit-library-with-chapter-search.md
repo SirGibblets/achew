@@ -51,6 +51,8 @@ Click **Search**. Achew scans the library and returns all books where at least o
 
 The left panel of the results page lists every matched book. Click one to see its chapter list and which rules caused it to be matched.
 
+If the search matched more books than you can handle in one sitting, narrow the list with the **Author** and **Series** filters above it, or click an author or series in the right panel, and finish one author or series at a time. Achew remembers the filters for each library, so you come back to the same short list after each book, after reloading the page, and when you search again. See [Filtering by author or series](../getting-started/finding-a-book.md#filtering-by-author-or-series).
+
 For each book you want to fix:
 
 1. Click **Start** to open it in Achew.

@@ -118,7 +118,8 @@ def create_mcp_server() -> MCPServer:
             f"Use Achew to audit {target} for bad chapters.\n\n"
             "1. Call get_status and get_guide, then list_libraries to find the library.\n"
             "2. Call find_books_needing_cleanup and show me what it found, grouped by problem, with your "
-            "suggested fix for each (the workflow and reference you'd use).\n"
+            "suggested fix for each (the workflow and reference you'd use). If it found more than a page, also "
+            "show me the authors and series with the most matches, so I can pick one to start with.\n"
             "3. When I pick books, fix them one at a time: open, run the workflow, review and verify, then show "
             "me preview_submission. Submit only books I approve, then close_session before the next one."
         )
