@@ -56,7 +56,7 @@ export interface BookMetadata {
 
 export interface BookMedia {
   metadata: BookMetadata;
-  coverPath: string;
+  coverPath?: string | null;
   duration?: number | null;
   audioFiles: AudioFile[];
   chapters: BookChapter[];

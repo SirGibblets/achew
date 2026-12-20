@@ -124,7 +124,7 @@ class BookMetadata(BaseModel):
 
 class BookMedia(BaseModel):
     metadata: BookMetadata
-    coverPath: str
+    coverPath: Optional[str] = None
     duration: Optional[float] = None
     audioFiles: List[AudioFile] = []
     chapters: List[BookChapter] = []
