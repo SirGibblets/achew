@@ -72,6 +72,7 @@ class WhisperMLXASRService(ASRService):
             for threshold in no_speech_thresholds:
                 result = self.mlx_whisper.transcribe(
                     audio_file,
+                    path_or_hf_repo=self.model_path,
                     initial_prompt=self.bias_words,
                     no_speech_threshold=threshold,
                     temperature=0.0,
