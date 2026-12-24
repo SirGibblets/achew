@@ -55,3 +55,4 @@ A few launch-time knobs can be set as environment variables:
 | `ACHEW_FFMPEG` | bundled | Path to an ffmpeg binary to use instead of the one Achew installs. Only needed for troubleshooting or on platforms without a bundled build. xHE-AAC audiobooks require an ffmpeg build with the `libfdk_aac` decoder. |
 | `ACHEW_SYSTEM_TOOLS` | unset | Set to `1` to have `run.sh`, `dev.sh`, and `run.bat` use the `uv` and `npm` on your `PATH` instead of their [bundled tools](installation-linux-macos.md#bundled-tools). |
 | `ACHEW_DIR` | `~/achew` | Where the [install script](installation-linux-macos.md#1-install) puts Achew. Only read by the install script. |
+| `ACHEW_AUDIO_CACHE_DIR` | unset | Set to a writable directory to keep the audio files Achew downloads from Audiobookshelf and reuse them next time you open the same book instead of downloading them again. Off by default; see [Audio File Cache](./storage-and-backup.md#audio-file-cache). |

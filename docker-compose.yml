@@ -24,14 +24,23 @@ services:
       # Prevents re-downloading large ASR models after image updates
       - ./cache:/root/.cache/huggingface/hub
 
+      # Audio file cache (OPTIONAL): keep the books Achew downloads from Audiobookshelf
+      # so re-opening one is instant. Enable by uncommenting this volume AND setting
+      # ACHEW_AUDIO_CACHE_DIR in the environment block below to the same container path.
+      # - ./audio-cache:/achew/cache/audio
+
       # Temporary audio files used during processing (OPTIONAL)
       # If you have a lot of available RAM (8GB+), mapping this to shared memory
       # can reduce disk thrashing and improve the performance of some processes:
       # - /dev/shm/achew:/tmp/achew
 
-    # Optional: Specify the number of parallel audio workers. If unset,
-    # Achew automatically chooses based on CPU count and available memory.
+    # Optional environment variables:
+    # - ACHEW_WORKER_COUNT: parallel audio workers (auto if unset)
+    # - ACHEW_AUDIO_CACHE_DIR: enable the audio file cache by pointing it at a
+    #   writable directory (mount a volume at the same path, e.g.
+    #   ./audio-cache:/achew/cache/audio)
     # environment:
     #   ACHEW_WORKER_COUNT: 2
+    #   ACHEW_AUDIO_CACHE_DIR: /achew/cache/audio
 
     restart: unless-stopped
