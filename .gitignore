@@ -5,6 +5,7 @@ frontend/dist/
 # Runtime data from docker-compose / container runs (mounted at repo root)
 /config/
 /cache/
+/backend/cache/
 
 # Generated for Docker build (not committed)
 THIRD_PARTY_NOTICES.txt

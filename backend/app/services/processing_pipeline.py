@@ -38,6 +38,7 @@ from ..models.references import (
 from .abs_service import ABSService
 from .asr_service import ASRFatalError
 from .asr_service_options import get_asr_buffer
+from .audio_cache import AudioCache
 from .audio_service import (
     AudioProcessingService,
     extraction_args,
@@ -57,6 +58,16 @@ logger = logging.getLogger(__name__)
 def _silent_progress(step: Step, percent: float, message: str = "", details: Optional[Dict[str, Any]] = None) -> None:
     """No-op ProgressCallback used by the silent (DEBUG fixture) dramatized probe"""
     return None
+
+
+def _download_summary(file_count: int, cache_hits: int) -> str:
+    """Final message for the download step, saying how many files came from the audio cache."""
+    downloaded = file_count - cache_hits
+    if cache_hits == 0:
+        return f"Downloaded {file_count} audio file(s)"
+    if downloaded == 0:
+        return f"Loaded {file_count} audio file(s) from cache"
+    return f"Downloaded {downloaded} audio file(s), loaded {cache_hits} from cache"
 
 
 # Message shown during auto-probe for dramatized
@@ -596,11 +607,17 @@ class ProcessingPipeline:
 
         return durations, file_starts
 
-    async def _download_audio_files(self, abs_service, item_id: str, audio_files) -> Optional[List[str]]:
-        """Download audio files with cancellation support"""
+    async def _download_audio_files(self, abs_service, item_id: str, audio_files) -> Optional[Tuple[List[str], int]]:
+        """Download audio files with cancellation support
+
+        Returns the paths and how many of the files came from the audio cache
+        (ACHEW_AUDIO_CACHE_DIR) rather than Audiobookshelf, or None when cancelled.
+        """
         try:
             audio_file_paths = []
             completed_files = 0
+            cache_hits = 0
+            cache = AudioCache.from_env()
 
             total_bytes_all_files = sum(audio_file.metadata.size for audio_file in audio_files)
             total_downloaded_bytes = 0
@@ -621,7 +638,7 @@ class ProcessingPipeline:
                     file_index=i,
                     files_completed=completed_files,
                     total_downloaded_so_far=total_downloaded_bytes,
-                    file_name=audio_file.metadata.relPath,
+                    feed_text=f"Downloading {audio_file.metadata.relPath}…",
                 ):
                     # Check for cancellation during download progress updates
                     if self.step != Step.DOWNLOADING:
@@ -648,32 +665,47 @@ class ProcessingPipeline:
                                 "current_file_progress": (downloaded_current / total_current) * 100,
                                 "files_completed": files_completed,
                                 "speed_bps": speed_bps,
-                                "feed_text": f"Downloading {file_name}…",
+                                "feed_text": feed_text,
                             },
                         )
 
-                success = await abs_service.download_audio_file(
-                    item_id,
-                    audio_file.ino,
-                    audio_file_path,
-                    download_progress,
-                    cancellation_check=lambda: self.step != Step.DOWNLOADING,
-                )
+                ino = audio_file.ino
+                rel_path = audio_file.metadata.relPath
+                size = audio_file.metadata.size
 
-                # Check for cancellation after each file download
-                if self.step != Step.DOWNLOADING:
-                    logger.info("Download was cancelled after downloading file, stopping")
-                    return None
+                if cache is not None and cache.reuse(ino, rel_path, size, audio_file_path):
+                    # Cache hit: report the file as fully downloaded so the overall progress stays right
+                    logger.info(f"Using cached copy of {rel_path} (ino {ino})")
+                    download_progress(size, size, feed_text=f"Using cached copy of {rel_path}…")
+                    cache_hits += 1
+                else:
+                    # Download into the cache when enabled (via a .part file, so a partial
+                    # download never passes for a complete entry), otherwise into the temp dir
+                    download_target = cache.download_target(ino, rel_path) if cache else audio_file_path
+                    success = await abs_service.download_audio_file(
+                        item_id,
+                        ino,
+                        download_target,
+                        download_progress,
+                        cancellation_check=lambda: self.step != Step.DOWNLOADING,
+                    )
 
-                if not success:
-                    raise RuntimeError(f"Failed to download audio file {i + 1}")
+                    # Check for cancellation after each file download
+                    if self.step != Step.DOWNLOADING:
+                        logger.info("Download was cancelled after downloading file, stopping")
+                        return None
+
+                    if not success:
+                        raise RuntimeError(f"Failed to download audio file {i + 1}")
+
+                    if cache is not None:
+                        cache.store(download_target, audio_file_path)
 
                 # Increment completed files counter and update total downloaded bytes
                 completed_files += 1
-                total_downloaded_bytes += audio_file.metadata.size
+                total_downloaded_bytes += size
 
-            self._notify_progress(Step.DOWNLOADING, 100, f"Downloaded {len(audio_files)} audio file(s)")
-            return audio_file_paths
+            return audio_file_paths, cache_hits
 
         except asyncio.CancelledError:
             logger.info("Download task was cancelled")
@@ -921,14 +953,15 @@ class ProcessingPipeline:
 
                 # Create download task for proper cancellation handling
                 self._download_task = asyncio.create_task(self._download_audio_files(abs_service, item_id, audio_files))
-                audio_file_paths = await self._download_task
+                download_result = await self._download_task
                 self._download_task = None
 
                 # Check if download was cancelled
-                if audio_file_paths is None or self.step not in [Step.DOWNLOADING, Step.FILE_PREP]:
+                if download_result is None or self.step not in [Step.DOWNLOADING, Step.FILE_PREP]:
                     logger.info("Download was cancelled, stopping fetch process")
                     return {"success": False, "message": "Download was cancelled"}
 
+                audio_file_paths, cache_hits = download_result
                 first_original_file = audio_file_paths[0]
 
                 # Get file durations and start positions for multi-file processing
@@ -938,7 +971,7 @@ class ProcessingPipeline:
                     self.audio_file_path = audio_file_paths[0]
                     self.file_starts = None
 
-                self._notify_progress(Step.DOWNLOADING, 100, f"Downloaded {len(audio_files)} audio file(s)")
+                self._notify_progress(Step.DOWNLOADING, 100, _download_summary(len(audio_files), cache_hits))
 
                 # Capture audio info from first original file
                 codec, ffmpeg_output, uses_xhe_aac = await asyncio.get_event_loop().run_in_executor(
