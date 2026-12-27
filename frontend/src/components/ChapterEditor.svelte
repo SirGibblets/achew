@@ -4,7 +4,7 @@
   import { get } from 'svelte/store';
   import { fade, slide } from 'svelte/transition';
   import { tooltip } from '../actions/tooltip';
-  import { audio, currentSegmentId, isPlaying } from '../stores/audio';
+  import { audio, currentSegmentId, isPlaying, playhead } from '../stores/audio';
   import DocLink from './DocLink.svelte';
   import {
     canRedo,
@@ -24,6 +24,7 @@
   import AICleanupDialog from './AICleanupDialog.svelte';
   import ApplyTitlesDialog from './apply_titles/ApplyTitlesDialog.svelte';
   import EditTitlesDialog from './EditTitlesDialog.svelte';
+  import PlaybackReadout from './PlaybackReadout.svelte';
   import ShiftTimestampsDialog from './ShiftTimestampsDialog.svelte';
   import ShiftTitlesDialog from './ShiftTitlesDialog.svelte';
 
@@ -259,6 +260,7 @@
       savedChapterEditorScroll.set(lastScrollY);
     }
     audio.stop();
+    audio.clearPlayhead();
     window.removeEventListener('scroll', handleScroll);
     window.removeEventListener('keydown', handleKeydown);
     if (transcriptionBarTimer) {
@@ -595,19 +597,26 @@
     editorSettings = response.editor_settings;
   }
 
-  // Audio playback
+  // Audio playback. The title dialogs play under the bare chapter ID, so the rows use their
+  // own IDs to keep a dialog's playback from showing up behind it.
+  const rowSegmentId = (chapterId: string) => `chapter-row-${chapterId}`;
+  const editSegmentId = (chapterId: string) => `timestamp-edit-${chapterId}`;
+
+  // Derived so that rows only re-render when another segment plays, not on every position update
+  let playheadSegmentId = $derived($playhead?.segmentId ?? null);
+
   async function playChapter(chapterId: string) {
     if ($session.step !== 'chapter_editing') return;
 
     try {
-      if ($currentSegmentId === chapterId && $isPlaying) {
+      if ($currentSegmentId === rowSegmentId(chapterId) && $isPlaying) {
         // Stop the current playback instead of pausing
         audio.stop();
       } else {
         const chapter = $chapters.find((ch) => ch.id === chapterId);
         const chapterTimestamp = chapter ? chapter.timestamp : null;
 
-        await audio.play(chapterId, chapterTimestamp);
+        await audio.play(rowSegmentId(chapterId), chapterTimestamp);
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -754,6 +763,7 @@
 
   // Timestamp editing functions
   function startTimestampEdit(chapterId: string, currentTimestamp: number) {
+    if (editingTimestampId !== chapterId) endEditPlayback();
     editingTimestampId = chapterId;
     timestampInputValue = formatTimestamp(currentTimestamp);
     timestampValidationError = null;
@@ -778,10 +788,20 @@
     currentJumpPosition = null;
   }
 
+  // A row that was already playing when its timestamp was opened counts as well, so its
+  // position carries over into the edit box
+  function isEditSegment(segmentId: string | null, chapterId: string): boolean {
+    return segmentId === editSegmentId(chapterId) || segmentId === rowSegmentId(chapterId);
+  }
+
+  function endEditPlayback() {
+    if (editingTimestampId === null) return;
+    if (isEditSegment($currentSegmentId, editingTimestampId)) audio.stop();
+    if (isEditSegment(playheadSegmentId, editingTimestampId)) audio.clearPlayhead();
+  }
+
   function cancelTimestampEdit() {
-    if ($currentSegmentId && $currentSegmentId.startsWith('timestamp-edit-')) {
-      audio.stop();
-    }
+    endEditPlayback();
     editingTimestampId = null;
     timestampInputValue = '';
     timestampValidationError = null;
@@ -820,7 +840,7 @@
     timestampInputValue = formatTimestamp(target.timestamp);
     currentJumpPosition = target.timestamp;
     timestampValidationError = null;
-    audio.play(`timestamp-edit-${chapterId}`, target.timestamp);
+    audio.play(editSegmentId(chapterId), target.timestamp);
   }
 
   function jumpTooltip(target: JumpTarget | undefined, current: number, dir: 'prev' | 'next'): string {
@@ -887,6 +907,17 @@
     return null;
   }
 
+  // formatTimestamp() is lossy (floors to whole seconds when fractional seconds are off,
+  // rounds to hundredths otherwise), so re-parsing the displayed string drops the finer
+  // precision of a jumped, nudged or playback position. When the input still reflects
+  // currentJumpPosition, use that exact value; only fall back to the parsed input when the
+  // user has typed something different.
+  function exactTimestamp(parsedTimestamp: number): number {
+    return currentJumpPosition !== null && formatTimestamp(currentJumpPosition) === timestampInputValue
+      ? currentJumpPosition
+      : parsedTimestamp;
+  }
+
   async function saveTimestampEdit(chapterId: string) {
     if (timestampValidationError) {
       return;
@@ -898,18 +929,8 @@
       return;
     }
 
-    // formatTimestamp() is lossy (floors to whole seconds when fractional seconds are off,
-    // rounds to hundredths otherwise), so re-parsing the displayed string drops the finer
-    // precision of a jumped/nudged cue. When the input still reflects currentJumpPosition,
-    // save that exact value; only fall back to the parsed input when the user has typed
-    // something different.
-    const timestampToSave =
-      currentJumpPosition !== null && formatTimestamp(currentJumpPosition) === timestampInputValue
-        ? currentJumpPosition
-        : parsedTimestamp;
-
     try {
-      await api.chapters.updateTimestamp(chapterId, timestampToSave);
+      await api.chapters.updateTimestamp(chapterId, exactTimestamp(parsedTimestamp));
       cancelTimestampEdit();
     } catch (err) {
       timestampValidationError = handleApiError(err);
@@ -917,15 +938,29 @@
   }
 
   function nudgeTimestamp(delta: number, chapterId: string) {
-    if ($currentSegmentId && $currentSegmentId.startsWith('timestamp-edit-')) {
-      audio.stop();
-    }
+    endEditPlayback();
     const current = parseTimestampInput(timestampInputValue) || 0;
     const nudged = Math.max(0, current + delta);
     timestampInputValue = formatTimestamp(nudged);
     currentJumpPosition = nudged;
     // Setting the value from code fires no input event, so validate here as well
     timestampValidationError = validateTimestamp(chapterId, nudged);
+  }
+
+  function setFromPlayback(chapterId: string) {
+    if (!isEditSegment(playheadSegmentId, chapterId)) return;
+    const position = audio.readPlayhead();
+    if (position === null || validateTimestamp(chapterId, position) !== null) return;
+    endEditPlayback();
+    timestampInputValue = formatTimestamp(position);
+    currentJumpPosition = position;
+    timestampValidationError = null;
+  }
+
+  // Clicking a row's playback position opens its timestamp for editing with that position filled in
+  function editFromPlayback(chapter: { id: string; timestamp: number }) {
+    startTimestampEdit(chapter.id, chapter.timestamp);
+    setFromPlayback(chapter.id);
   }
 
   function handleTimestampInputKeydown(event: KeyboardEvent, chapterId: string) {
@@ -940,6 +975,9 @@
       if (!timestampValidationError) {
         playFromEditedTimestamp(chapterId);
       }
+    } else if (event.key.toLowerCase() === 's' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      event.preventDefault();
+      setFromPlayback(chapterId);
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
       if (event.shiftKey) {
@@ -958,9 +996,7 @@
   }
 
   function handleTimestampInputChange() {
-    if ($currentSegmentId && $currentSegmentId.startsWith('timestamp-edit-')) {
-      audio.stop();
-    }
+    endEditPlayback();
 
     const parsedTimestamp = parseTimestampInput(timestampInputValue);
     if (parsedTimestamp !== null && editingTimestampId !== null) {
@@ -976,11 +1012,10 @@
     const parsedTimestamp = parseTimestampInput(timestampInputValue);
     if (parsedTimestamp !== null && !timestampValidationError) {
       try {
-        const previewId = `timestamp-edit-${chapterId}`;
-        if ($currentSegmentId === previewId && $isPlaying) {
+        if (isEditSegment($currentSegmentId, chapterId) && $isPlaying) {
           audio.stop();
         } else {
-          audio.play(previewId, parsedTimestamp);
+          audio.play(editSegmentId(chapterId), exactTimestamp(parsedTimestamp));
         }
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
@@ -1123,11 +1158,13 @@
                   <div
                     class="timestamp-edit-overlay"
                     class:with-fractions={editorSettings.show_fractional_seconds !== false}
+                    class:with-playback={isEditSegment(playheadSegmentId, chapter.id)}
                   >
                     <button
                       class="timestamp-play-btn"
                       class:disabled={timestampValidationError}
-                      class:playing={$currentSegmentId === `timestamp-edit-${chapter.id}` && $isPlaying}
+                      class:playing={isEditSegment($currentSegmentId, chapter.id) && $isPlaying}
+                      onmousedown={(e) => e.preventDefault()}
                       onclick={() => playFromEditedTimestamp(chapter.id)}
                       aria-label={timestampValidationError
                         ? 'Cannot play: invalid timestamp'
@@ -1137,7 +1174,7 @@
                         : 'Play from edited timestamp'}
                       disabled={!!timestampValidationError}
                     >
-                      {#if $currentSegmentId === `timestamp-edit-${chapter.id}` && $isPlaying}
+                      {#if isEditSegment($currentSegmentId, chapter.id) && $isPlaying}
                         <Pause size="14" />
                       {:else}
                         <Play size="14" />
@@ -1218,6 +1255,16 @@
                     >
                       <X size="14" />
                     </button>
+                    {#if $playhead && isEditSegment(playheadSegmentId, chapter.id)}
+                      <div class="timestamp-playback">
+                        <PlaybackReadout
+                          playhead={$playhead}
+                          {formatTimestamp}
+                          invalidReason={validateTimestamp(chapter.id, $playhead.position)}
+                          onset={() => setFromPlayback(chapter.id)}
+                        />
+                      </div>
+                    {/if}
                   </div>
                 {:else if chapter.timestamp > 0.01}
                   <button
@@ -1231,6 +1278,22 @@
                   <span class="timestamp-display readonly" use:tooltip={'The first chapter must start at 0'}>
                     {formatTimestamp(chapter.timestamp)}
                   </span>
+                {/if}
+                {#if $playhead && editingTimestampId !== chapter.id && playheadSegmentId === rowSegmentId(chapter.id)}
+                  {#if chapter.timestamp > 0.01 && validateTimestamp(chapter.id, $playhead.position) === null}
+                    <button
+                      class="row-playback"
+                      onclick={() => editFromPlayback(chapter)}
+                      aria-label="Edit timestamp from playback position"
+                      use:tooltip={'Edit timestamp from this position'}
+                    >
+                      {formatTimestamp($playhead.position)}
+                    </button>
+                  {:else}
+                    <span class="row-playback" role="timer" aria-label="Playback position">
+                      {formatTimestamp($playhead.position)}
+                    </span>
+                  {/if}
                 {/if}
               </td>
               {#if hasAlignmentData}
@@ -1325,12 +1388,12 @@
                   </button>
                   <button
                     class="play-button"
-                    class:playing={$currentSegmentId === chapter.id && $isPlaying}
+                    class:playing={$currentSegmentId === rowSegmentId(chapter.id) && $isPlaying}
                     onclick={() => playChapter(chapter.id)}
-                    aria-label={$currentSegmentId === chapter.id && $isPlaying ? 'Stop' : 'Play'}
-                    use:tooltip={$currentSegmentId === chapter.id && $isPlaying ? 'Stop' : 'Play'}
+                    aria-label={$currentSegmentId === rowSegmentId(chapter.id) && $isPlaying ? 'Stop' : 'Play'}
+                    use:tooltip={$currentSegmentId === rowSegmentId(chapter.id) && $isPlaying ? 'Stop' : 'Play'}
                   >
-                    {#if $currentSegmentId === chapter.id && $isPlaying}
+                    {#if $currentSegmentId === rowSegmentId(chapter.id) && $isPlaying}
                       <Pause size="16" />
                     {:else}
                       <Play size="16" />
@@ -1758,6 +1821,48 @@
     min-width: 262px;
   }
 
+  .timestamp-edit-overlay.with-playback {
+    border-bottom-left-radius: 0;
+    border-bottom-right-radius: 0;
+  }
+
+  /* Hangs below the edit box, sharing its border */
+  .timestamp-playback {
+    position: absolute;
+    top: 100%;
+    left: -1px;
+    right: -1px;
+    padding: 0.375rem 0.5rem 0.375rem 1.8rem;
+    background: var(--bg-primary);
+    border: 1px solid var(--primary);
+    border-top: none;
+    border-radius: 0 0 0.25rem 0.25rem;
+    box-shadow: 0 4px 8px rgba(0, 0, 0, 0.15);
+  }
+
+  /* Out of flow so that playing a chapter doesn't resize its row */
+  .row-playback {
+    position: absolute;
+    top: calc(50% + 0.6rem);
+    left: 0.75rem;
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--primary-contrast);
+    font-family: monospace;
+    font-size: 0.75rem;
+    line-height: 1.2;
+    white-space: nowrap;
+  }
+
+  button.row-playback {
+    cursor: pointer;
+  }
+
+  button.row-playback:hover {
+    text-decoration: underline;
+  }
+
   .timestamp-edit-overlay.with-fractions {
     min-width: 286px;
   }
@@ -2121,6 +2226,19 @@
   @media (max-width: 768px) {
     .table-container {
       overflow-x: auto;
+    }
+
+    /* The scrolling container cuts off the edit box's left edge, and anything below the last row */
+    .timestamp-playback {
+      padding-left: 3.25rem;
+    }
+
+    .chapter-row:last-child .timestamp-playback {
+      top: auto;
+      bottom: 100%;
+      border-top: 1px solid var(--primary);
+      border-bottom: none;
+      border-radius: 0.25rem 0.25rem 0 0;
     }
 
     .transcript-cell {

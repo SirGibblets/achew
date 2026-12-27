@@ -20,7 +20,8 @@
 | Shortcut | Action |
 |---|---|
 | <kbd>↑</kbd> / <kbd>↓</kbd> | Nudge timestamp by ±1 second |
-| <kbd>Space</kbd> | Start playback from the current value |
+| <kbd>Space</kbd> | Start playback from the current value. Press again to stop. |
+| <kbd>S</kbd> | Set the timestamp to the [playback position](overview.md#playback-position) (inline timestamp editing and the Add Chapter dialog's **Timestamp** tab) |
 
 <span id="inline-timestamp-shortcuts">Additional shortcuts for inline timestamp editing:</span>
 

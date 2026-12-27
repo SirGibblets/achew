@@ -14,7 +14,7 @@ This opens the **Add Chapter Dialog** which has several options for adding new c
 ![At timestamp](../img/add-chapter-timestamp-light.webp#only-light){ width="480" }
 ![At timestamp](../img/add-chapter-timestamp-dark.webp#only-dark){ width="480" }
 
-Manually specify a timestamp. Use <kbd>↑</kbd>/<kbd>↓</kbd> to nudge by ±1 second, and <kbd>Space</kbd> to preview.
+Manually specify a timestamp. Use <kbd>↑</kbd>/<kbd>↓</kbd> to nudge by ±1 second, and <kbd>Space</kbd> to preview. During the preview, the [playback position](overview.md#playback-position) is shown below the field; click **Set** or press <kbd>S</kbd> to use it as the timestamp.
 
 ### Detected Cues
 
