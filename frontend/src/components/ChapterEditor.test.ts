@@ -2,6 +2,7 @@ import { render, screen, waitFor } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { get } from 'svelte/store';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { audio } from '../stores/audio';
 import { savedChapterEditorScroll, session } from '../stores/session';
 import EditorStepSwitch from '../test/EditorStepSwitch.svelte';
 import type { ChapterData, SelectionStats } from '../types/chapter';
@@ -49,7 +50,7 @@ vi.mock('../utils/api', () => ({
       getProviders: vi.fn(),
     },
     references: {},
-    audio: {},
+    audio: { getPreviewUrl: vi.fn(() => '/api/audio/preview') },
   },
   handleApiError: (err: unknown) => (err instanceof Error ? err.message : String(err)),
 }));
@@ -102,6 +103,7 @@ interface SetupOptions {
   chapterRefs?: Array<{ id: string; name: string }>;
   editorSettings?: Record<string, unknown>;
   unmountOnStepChange?: boolean;
+  xheAac?: boolean;
 }
 
 async function setup(options: SetupOptions = {}) {
@@ -120,6 +122,7 @@ async function setup(options: SetupOptions = {}) {
     book: null,
     restart_options: [],
     audio_unsupported_codec: false,
+    audio_xhe_aac: options.xheAac ?? false,
     audio_info: null,
   } as never);
   vi.mocked(api.chapters.getAll).mockResolvedValue({
@@ -567,6 +570,121 @@ describe('nudging a timestamp with the arrow keys', () => {
     expect(screen.getByRole('button', { name: 'Save timestamp' })).toBeInTheDocument();
     await user.keyboard('{Enter}');
     expect(api.chapters.updateTimestamp).toHaveBeenCalledWith('c2', 119);
+  });
+});
+
+describe('using the playback position', () => {
+  let currentTime = 0;
+
+  beforeEach(() => {
+    currentTime = 0;
+    vi.spyOn(HTMLMediaElement.prototype, 'currentTime', 'get').mockImplementation(() => currentTime);
+    vi.spyOn(HTMLMediaElement.prototype, 'currentTime', 'set').mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(function (this: HTMLMediaElement) {
+      this.dispatchEvent(new Event('pause'));
+    });
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(async function (this: HTMLMediaElement) {
+      this.dispatchEvent(new Event('play'));
+    });
+    vi.mocked(api.chapters.getNearbyCues).mockResolvedValue({ cues: [] } as never);
+  });
+
+  afterEach(() => {
+    audio.stop();
+    audio.clearPlayhead();
+    vi.restoreAllMocks();
+  });
+
+  async function setupPlayback(editorSettings: Record<string, unknown> = {}) {
+    // Transcoded playback starts right away, without waiting for metadata jsdom never loads
+    const { user } = await setup({ editorSettings, xheAac: true });
+    return user;
+  }
+
+  const playRow = (index: number) => screen.getAllByRole('button', { name: 'Play' })[index];
+  const input = () => screen.getByPlaceholderText('hh:mm:ss or seconds');
+
+  it('sets the timestamp to where playback was stopped, and saves only on Enter', async () => {
+    const user = await setupPlayback();
+    await user.click(screen.getByRole('button', { name: '1:00.00' }));
+    await user.keyboard(' ');
+    expect(await screen.findByText('+0.0s')).toBeInTheDocument();
+    currentTime = 3.4;
+    await user.keyboard(' ');
+    expect(await screen.findByText('+3.4s')).toBeInTheDocument();
+    expect(input()).toHaveValue('1:00.00');
+
+    await user.keyboard('s');
+    expect(input()).toHaveValue('1:03.40');
+    expect(screen.queryByText('+3.4s')).not.toBeInTheDocument();
+    expect(api.chapters.updateTimestamp).not.toHaveBeenCalled();
+
+    await user.keyboard('{Enter}');
+    expect(api.chapters.updateTimestamp).toHaveBeenCalledWith('c2', 63.4);
+  });
+
+  it('replays and saves the exact position when fractions are hidden', async () => {
+    const user = await setupPlayback({ show_fractional_seconds: false });
+    await user.click(screen.getByRole('button', { name: '1:00' }));
+    await user.click(screen.getByRole('button', { name: 'Play from edited timestamp' }));
+    await screen.findByText('+0.0s');
+    currentTime = 3.4;
+    await user.click(screen.getByRole('button', { name: 'Use playback position' }));
+    expect(input()).toHaveValue('1:03');
+    expect(input()).toHaveFocus();
+
+    await user.keyboard(' ');
+    expect(api.audio.getPreviewUrl).toHaveBeenLastCalledWith(63.4);
+    await user.keyboard('{Enter}');
+    expect(api.chapters.updateTimestamp).toHaveBeenCalledWith('c2', 63.4);
+  });
+
+  it('refuses a position beyond the next chapter', async () => {
+    const user = await setupPlayback();
+    await user.click(screen.getByRole('button', { name: '1:00.00' }));
+    await user.keyboard(' ');
+    await screen.findByText('+0.0s');
+    currentTime = 59.5;
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Use playback position' })).toBeDisabled());
+    await user.keyboard('s');
+    expect(input()).toHaveValue('1:00.00');
+  });
+
+  it('drops the position once the timestamp is changed by hand', async () => {
+    const user = await setupPlayback();
+    await user.click(screen.getByRole('button', { name: '1:00.00' }));
+    await user.keyboard(' ');
+    await screen.findByText('+0.0s');
+    await user.keyboard('{ArrowUp}');
+    expect(screen.queryByRole('button', { name: 'Use playback position' })).not.toBeInTheDocument();
+  });
+
+  it("opens the timestamp at a playing row's position", async () => {
+    const user = await setupPlayback();
+    await user.click(playRow(1));
+    currentTime = 2.5;
+    await user.click(await screen.findByRole('button', { name: 'Edit timestamp from playback position' }));
+    expect(input()).toHaveValue('1:02.50');
+    expect(api.chapters.updateTimestamp).not.toHaveBeenCalled();
+  });
+
+  it("keeps a playing row's position when its timestamp is opened", async () => {
+    const user = await setupPlayback();
+    await user.click(playRow(1));
+    await screen.findByRole('button', { name: 'Edit timestamp from playback position' });
+    currentTime = 2.5;
+    await user.click(screen.getByRole('button', { name: '1:00.00' }));
+    expect(input()).toHaveValue('1:00.00');
+    await user.keyboard('s');
+    expect(input()).toHaveValue('1:02.50');
+  });
+
+  it('only shows the position for the first chapter', async () => {
+    const user = await setupPlayback();
+    await user.click(playRow(0));
+    expect(await screen.findByRole('timer', { name: 'Playback position' })).toHaveTextContent('0:00.00');
+    expect(screen.queryByRole('button', { name: 'Edit timestamp from playback position' })).not.toBeInTheDocument();
   });
 });
 

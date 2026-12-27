@@ -6,13 +6,19 @@ import AddChapterDialog from './AddChapterDialog.svelte';
 
 vi.mock('../stores/audio', async () => {
   const { writable } = await import('svelte/store');
-  return { audio: { play: vi.fn(), stop: vi.fn() }, currentSegmentId: writable(null), isPlaying: writable(false) };
+  return {
+    audio: { play: vi.fn(), stop: vi.fn(), readPlayhead: vi.fn(), clearPlayhead: vi.fn() },
+    currentSegmentId: writable(null),
+    isPlaying: writable(false),
+    playhead: writable(null),
+  };
 });
 vi.mock('../utils/api', () => ({
   api: { chapters: { getAddOptions: vi.fn(), transcribeSnippet: vi.fn() } },
   handleApiError: (err: unknown) => (err instanceof Error ? err.message : String(err)),
 }));
 
+import { audio, playhead } from '../stores/audio';
 import { api } from '../utils/api';
 
 const TRANSCRIPTS: Record<number, string> = {
@@ -134,5 +140,52 @@ describe('AddChapterDialog', () => {
     await user.click(await screen.findByRole('button', { name: 'Transcribe All' }));
     expect(await screen.findByText(/Stopped after 3 errors in a row: Server is down/)).toBeInTheDocument();
     expect(api.chapters.transcribeSnippet).toHaveBeenCalledTimes(3);
+  });
+
+  describe('Timestamp tab playback position', () => {
+    const setPlayhead = (position: number | null) => {
+      const value = position === null ? null : { segmentId: 'preview-10', start: 10, position };
+      (playhead as unknown as { set: (v: typeof value) => void }).set(value);
+      vi.mocked(audio.readPlayhead).mockReturnValue(position);
+    };
+
+    async function openTimestampTab() {
+      const user = userEvent.setup();
+      vi.mocked(audio.clearPlayhead).mockImplementation(() => setPlayhead(null));
+      openDialog({ min_timestamp: 10, detected_cues: [] });
+      const input = await screen.findByPlaceholderText('mm:ss.ss');
+      await user.click(input);
+      return { user, input };
+    }
+
+    afterEach(() => setPlayhead(null));
+
+    it('uses the position for the new chapter', async () => {
+      const { user, input } = await openTimestampTab();
+      setPlayhead(13.4);
+      expect(await screen.findByText('+3.4s')).toBeInTheDocument();
+
+      await user.click(screen.getByRole('button', { name: 'Use playback position' }));
+      expect(input).toHaveValue('0:13.40');
+      expect(input).toHaveFocus();
+      expect(screen.getByRole('button', { name: 'Add chapter at 0:13.40' })).toBeEnabled();
+      expect(screen.queryByText('+3.4s')).not.toBeInTheDocument();
+    });
+
+    it('takes the shortcut on the play button, which has the focus after a click', async () => {
+      const { user, input } = await openTimestampTab();
+      await user.click(screen.getByRole('button', { name: 'Preview audio' }));
+      setPlayhead(13.4);
+      await user.keyboard('s');
+      expect(input).toHaveValue('0:13.40');
+    });
+
+    it('refuses a position beyond the next chapter', async () => {
+      const { user, input } = await openTimestampTab();
+      setPlayhead(1005);
+      expect(await screen.findByRole('button', { name: 'Use playback position' })).toBeDisabled();
+      await user.keyboard('s');
+      expect(input).toHaveValue('0:10.00');
+    });
   });
 });

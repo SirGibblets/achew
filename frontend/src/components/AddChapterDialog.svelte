@@ -2,7 +2,7 @@
   import { SvelteSet } from 'svelte/reactivity';
   import { tooltip } from '../actions/tooltip';
   import { api, handleApiError } from '../utils/api';
-  import { audio, currentSegmentId, isPlaying } from '../stores/audio';
+  import { audio, currentSegmentId, isPlaying, playhead } from '../stores/audio';
   import {
     BULK_MAX_CONSECUTIVE_FAILURES,
     snippetStatus,
@@ -12,6 +12,7 @@
   } from '../stores/snippetTranscripts';
   import { findMatches, highlightMatches, parseSearch } from '../utils/transcriptSearch';
   import DocLink from './DocLink.svelte';
+  import PlaybackReadout from './PlaybackReadout.svelte';
 
   import ArrowDown from '@lucide/svelte/icons/arrow-down';
   import ArrowUp from '@lucide/svelte/icons/arrow-up';
@@ -352,7 +353,14 @@
     selectedTitle = title;
   }
 
+  // Once the timestamp changes, playback no longer matches it
+  function endPreview() {
+    if ($currentSegmentId?.startsWith('preview-')) audio.stop();
+    audio.clearPlayhead();
+  }
+
   function handleTimestampInput(event: Event) {
+    endPreview();
     const target = event.target as HTMLInputElement;
     manualTimestamp = target.value;
     const parsed = parseTimestamp(manualTimestamp);
@@ -366,11 +374,22 @@
 
   function adjustTimestamp(delta: number) {
     if (!addOptions) return;
+    endPreview();
     const current = originalTimestamp !== null ? originalTimestamp : parseTimestamp(manualTimestamp);
     const newValue = Math.max(addOptions.min_timestamp, Math.min(addOptions.max_timestamp, current + delta));
     manualTimestamp = formatTimestamp(newValue);
     selectedTimestamp = newValue;
     originalTimestamp = newValue;
+  }
+
+  function setFromPlayback() {
+    if (selectedTimestamp === null || $playhead?.segmentId !== `preview-${selectedTimestamp}`) return;
+    const position = audio.readPlayhead();
+    if (position === null || !isValidTimestamp(position)) return;
+    endPreview();
+    manualTimestamp = formatTimestamp(position);
+    selectedTimestamp = position;
+    originalTimestamp = position;
   }
 
   function handleTimestampKeydown(event: KeyboardEvent) {
@@ -385,6 +404,16 @@
       if (selectedTimestamp !== null) {
         previewAudio(selectedTimestamp);
       }
+    } else {
+      handleSetKey(event);
+    }
+  }
+
+  // Also handled on the play button, which has the focus after it's clicked
+  function handleSetKey(event: KeyboardEvent) {
+    if (event.key.toLowerCase() === 's' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      event.preventDefault();
+      setFromPlayback();
     }
   }
 
@@ -557,6 +586,7 @@
     if ($isPlaying) {
       audio.stop();
     }
+    audio.clearPlayhead();
     addOptions = null;
     selectedTimestamp = null;
     selectedTitle = '';
@@ -811,6 +841,7 @@
                         <button
                           class="preview-button"
                           class:playing={$currentSegmentId === `preview-${ts}` && $isPlaying}
+                          onkeydown={handleSetKey}
                           onclick={() => {
                             selectOption(ts);
                             previewAudio(ts);
@@ -832,6 +863,19 @@
                         {formatTimestamp(addOptions.max_timestamp)}
                       </div>
                     {/if}
+                    <!-- Always takes up its space, so the input doesn't move when playback starts -->
+                    <div class="playback-row">
+                      {#if $playhead && selectedTimestamp !== null && $playhead.segmentId === `preview-${selectedTimestamp}`}
+                        <PlaybackReadout
+                          playhead={$playhead}
+                          {formatTimestamp}
+                          invalidReason={isValidTimestamp($playhead.position)
+                            ? null
+                            : `Timestamp must be at most ${formatTimestamp(addOptions.max_timestamp)}`}
+                          onset={setFromPlayback}
+                        />
+                      {/if}
+                    </div>
                   </div>
                 </div>
               {:else if activeTab === 'detected_cue'}
@@ -1362,6 +1406,10 @@
   .preview-button.playing {
     color: white;
     background-color: var(--primary-color);
+  }
+
+  .playback-row {
+    min-height: 1.5rem;
   }
 
   .validation-error {

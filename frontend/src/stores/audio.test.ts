@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { audio } from './audio';
+import { get } from 'svelte/store';
+import { audio, playhead } from './audio';
 import { session } from './session';
 import { api } from '../utils/api';
 
@@ -68,5 +69,67 @@ describe('audio store with xHE-AAC books', () => {
 
     expect(api.audio.getStreamUrl).toHaveBeenCalled();
     expect(element.getAttribute('src')).toBe('/api/audio/stream?t=1');
+  });
+});
+
+describe('playhead', () => {
+  let currentTime = 0;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    currentTime = 0;
+    vi.spyOn(HTMLMediaElement.prototype, 'currentTime', 'get').mockImplementation(() => currentTime);
+    vi.spyOn(HTMLMediaElement.prototype, 'currentTime', 'set').mockImplementation((time) => {
+      currentTime = time;
+    });
+  });
+
+  afterEach(() => {
+    audio.clearPlayhead();
+    vi.useRealTimers();
+  });
+
+  it('follows playback in book time, also for a transcode that starts at 0', async () => {
+    setXheAac(true);
+    await audio.play('chapter-3', 125.5);
+    expect(get(playhead)).toEqual({ segmentId: 'chapter-3', start: 125.5, position: 125.5 });
+
+    currentTime = 3.25;
+    vi.advanceTimersByTime(100);
+    expect(get(playhead)?.position).toBe(128.75);
+  });
+
+  it('reads the element time as is when it seeks into the original file', async () => {
+    setXheAac(false);
+    const playing = audio.play('chapter-3', 125.5);
+    // The store waits for the metadata before it seeks
+    const source = get(audio).audioElement!;
+    source.dispatchEvent(new Event('loadedmetadata'));
+    await playing;
+    expect(currentTime).toBe(125.5);
+
+    currentTime = 127;
+    expect(audio.readPlayhead()).toBe(127);
+  });
+
+  it('keeps the position where playback stopped until the next play', async () => {
+    setXheAac(true);
+    await audio.play('chapter-3', 100);
+    currentTime = 2.5;
+    audio.stop();
+    currentTime = 0;
+    vi.advanceTimersByTime(500);
+    expect(audio.readPlayhead()).toBe(102.5);
+
+    await audio.play('chapter-4', 200);
+    expect(get(playhead)).toEqual({ segmentId: 'chapter-4', start: 200, position: 200 });
+  });
+
+  it('does not start when playback is stopped before it begins', async () => {
+    setXheAac(true);
+    const playing = audio.play('chapter-3', 100);
+    audio.stop();
+    await playing;
+    expect(get(playhead)).toBeNull();
   });
 });

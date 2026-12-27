@@ -15,6 +15,22 @@ interface AudioState {
   segmentUrls: Map<string, string>;
 }
 
+/** Where playback is in the book, in seconds. */
+export interface Playhead {
+  segmentId: string;
+  start: number;
+  position: number;
+}
+
+// How often the position is read while playing. The element's own timeupdate events are
+// too far apart (up to 250 ms) for a readout that shows fractions of a second.
+const PLAYHEAD_INTERVAL_MS = 100;
+
+// Kept apart from the main store so its frequent updates only reach the readouts. Stopping
+// leaves the last position in place, so it can still be used after hearing the right spot.
+const playheadStore = writable<Playhead | null>(null);
+export const playhead = { subscribe: playheadStore.subscribe };
+
 function createAudioStore() {
   const { subscribe, set, update } = writable<AudioState>({
     currentSegmentId: null,
@@ -31,6 +47,36 @@ function createAudioStore() {
 
   let audioElement: HTMLAudioElement | null = null;
   let currentPlayPromise: Promise<void> | null = null;
+
+  let playheadTimer: ReturnType<typeof setInterval> | null = null;
+  // Changes on every play and stop, so a play that finishes loading late doesn't start tracking
+  let playRequest = 0;
+  // Book position at which the element's own time is 0
+  let sourceOffset = 0;
+
+  const samplePlayhead = (): void => {
+    if (playheadTimer === null || !audioElement) return;
+    const position = Math.round((sourceOffset + audioElement.currentTime) * 1000) / 1000;
+    playheadStore.update((current) => (current && current.position !== position ? { ...current, position } : current));
+  };
+
+  const startPlayhead = (segmentId: string, start: number, offset: number): void => {
+    sourceOffset = offset;
+    playheadStore.set({ segmentId, start, position: start });
+    playheadTimer = setInterval(samplePlayhead, PLAYHEAD_INTERVAL_MS);
+  };
+
+  // Must run before the element is rewound or given another source
+  const freezePlayhead = (): void => {
+    samplePlayhead();
+    if (playheadTimer !== null) clearInterval(playheadTimer);
+    playheadTimer = null;
+  };
+
+  const clearPlayhead = (): void => {
+    freezePlayhead();
+    playheadStore.set(null);
+  };
 
   // Pause and rewind. A transcoded preview is a live server-side encode, so drop its
   // source instead: that closes the request, and the server stops encoding.
@@ -79,6 +125,7 @@ function createAudioStore() {
     });
 
     audioElement.addEventListener('ended', () => {
+      freezePlayhead();
       update((state) => ({
         ...state,
         isPlaying: false,
@@ -88,6 +135,7 @@ function createAudioStore() {
     });
 
     audioElement.addEventListener('error', (e) => {
+      freezePlayhead();
       const target = e.target as HTMLAudioElement | null;
       const error = `Audio error: ${target?.error?.message ?? 'Unknown error'}`;
       update((state) => ({
@@ -106,6 +154,8 @@ function createAudioStore() {
 
     async play(segmentId: string, chapterTimestamp: number | null = null): Promise<void> {
       const audio = createAudioElement();
+      const request = ++playRequest;
+      clearPlayhead();
 
       update((state) => ({ ...state, loading: true, error: null }));
 
@@ -159,6 +209,11 @@ function createAudioStore() {
         await currentPlayPromise;
         currentPlayPromise = null;
 
+        if (request === playRequest) {
+          const start = chapterTimestamp ?? 0;
+          startPlayhead(segmentId, start, transcoded ? start : 0);
+        }
+
         update((state) => ({ ...state, loading: false }));
       } catch (error) {
         currentPlayPromise = null;
@@ -176,6 +231,9 @@ function createAudioStore() {
     },
 
     stop(): void {
+      playRequest++;
+      freezePlayhead();
+
       if (currentPlayPromise) {
         currentPlayPromise.then(halt).catch(halt);
         currentPlayPromise = null;
@@ -190,6 +248,14 @@ function createAudioStore() {
         currentSegmentId: null,
       }));
     },
+
+    /** The playback position right now, or where playback stopped. */
+    readPlayhead(): number | null {
+      samplePlayhead();
+      return get(playheadStore)?.position ?? null;
+    },
+
+    clearPlayhead,
 
     setVolume(volume: number): void {
       const clamped = Math.max(0, Math.min(1, volume));
@@ -218,6 +284,9 @@ function createAudioStore() {
     },
 
     clearSegmentCache(): void {
+      playRequest++;
+      clearPlayhead();
+
       if (audioElement) {
         audioElement.pause();
         audioElement.currentTime = 0;
@@ -240,6 +309,9 @@ function createAudioStore() {
     },
 
     destroy(): void {
+      playRequest++;
+      clearPlayhead();
+
       if (audioElement) {
         audioElement.pause();
         audioElement.src = '';

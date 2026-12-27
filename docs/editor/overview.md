@@ -32,7 +32,7 @@ The editor shows a list of chapters and an Action Bar.
 | 6 | Title | The editable chapter title. |
 | 7 | :lucide-plus:{ .icon-token } Add Chapter | Opens the [Add Chapter Dialog](add-chapter-dialog.md) to insert a new chapter. Chapters can be added from cues, Chapter References, deleted chapters, or a specific timestamp. |
 | 8 | :lucide-mic:{ .icon-token } Transcribe | Transcribes the audio just for this chapter using the current [transcription settings](../reference/transcription.md#configuring-transcription). |
-| 9 | :lucide-play:{ .icon-token .primary } Play | Starts playback at this chapter's timestamp. Click again to stop. |
+| 9 | :lucide-play:{ .icon-token .primary } Play | Starts playback at this chapter's timestamp. Click again to stop. The [playback position](#playback-position) is shown below the timestamp. |
 | 10 | :lucide-trash-2:{ .icon-token .danger } Delete | Deletes the chapter. Recoverable using the Undo button, or via the **Deleted** tab in the [Add Chapter Dialog](add-chapter-dialog.md). The very first chapter (timestamp `0`) cannot be deleted. |
 | 11 | Action bar | The sticky bar at the bottom of the screen. Shows the selection count and buttons for additional actions. |
 | 12 | :lucide-undo:{ .icon-token } Undo <br> :lucide-redo:{ .icon-token } Redo | Step backward and forward through edits you've made (title edits, timestamp edits, deletions, AI Cleanup, etc). See [Undo and Redo](undo-redo.md). |
@@ -43,6 +43,23 @@ The editor shows a list of chapters and an Action Bar.
 
 !!! info "Need to redo an earlier step?"
     The **Back** button at the top-left of the screen opens the [Back Menu](../reference/glossary.md#back-menu), which lets you jump back to earlier steps (workflow selection, initial chapter selection, transcription, etc). Picking **New Audiobook** abandons the current book entirely and returns you to book selection. Note that any chapter edits and undo history will be lost.
+
+## Playback Position
+
+![Playback position in the chapter list](../img/playback-position-light.webp#only-light)
+![Playback position in the chapter list](../img/playback-position-dark.webp#only-dark)
+
+While a chapter plays, the current position in the book is shown below its timestamp. It stays there after you stop playback, so you can listen for the exact spot where a chapter begins, stop, and then use that position:
+
+- **In the chapter list:** Click the position to open the timestamp for editing with that position filled in.
+- **While editing a timestamp:** The position appears below the field, along with the number of seconds since playback started. Click **Set** or press <kbd>S</kbd> to fill it in. You can do this during playback or after stopping.
+
+    ![Playback position while editing a timestamp](../img/timestamp-edit-playback-light.webp#only-light){ width="200" }
+    ![Playback position while editing a timestamp](../img/timestamp-edit-playback-dark.webp#only-dark){ width="200" }
+
+The new timestamp isn't saved until you accept it. Press <kbd>Space</kbd> to listen from the new position first, and use <kbd>↑</kbd>/<kbd>↓</kbd> to adjust it. Positions past the next chapter can't be used.
+
+The **Timestamp** tab of the [Add Chapter Dialog](add-chapter-dialog.md) works the same way.
 
 ## Action Bar Menu
 
