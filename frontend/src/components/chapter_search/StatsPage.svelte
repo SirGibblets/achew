@@ -1,6 +1,7 @@
 <script lang="ts">
   import ArrowLeft from '@lucide/svelte/icons/arrow-left';
   import { chapterSearch } from '../../stores/chapterSearch';
+  import { absItemUrl } from '../../utils/absLinks';
 
   interface StatsItem {
     id?: string;
@@ -77,9 +78,7 @@
   }
 
   function absLink(item: StatsItem): string | null {
-    const id = item.book_id || item.id;
-    if (!stats?.abs_url || !id) return null;
-    return `${stats.abs_url}/audiobookshelf/item/${id}`;
+    return absItemUrl(stats?.abs_url, item.book_id || item.id) || null;
   }
 </script>
 
