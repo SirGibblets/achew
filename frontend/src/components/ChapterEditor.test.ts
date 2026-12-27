@@ -1,7 +1,9 @@
 import { render, screen, waitFor } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
+import { get } from 'svelte/store';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { session } from '../stores/session';
+import { savedChapterEditorScroll, session } from '../stores/session';
+import EditorStepSwitch from '../test/EditorStepSwitch.svelte';
 import type { ChapterData, SelectionStats } from '../types/chapter';
 import ChapterEditor from './ChapterEditor.svelte';
 
@@ -99,6 +101,7 @@ interface SetupOptions {
   canRedo?: boolean;
   chapterRefs?: Array<{ id: string; name: string }>;
   editorSettings?: Record<string, unknown>;
+  unmountOnStepChange?: boolean;
 }
 
 async function setup(options: SetupOptions = {}) {
@@ -150,7 +153,7 @@ async function setup(options: SetupOptions = {}) {
   vi.mocked(api.session.getStatus).mockResolvedValue({ has_pipeline: false, step: 'reviewing' } as never);
 
   await session.loadSession();
-  const utils = render(ChapterEditor);
+  const utils = options.unmountOnStepChange ? render(EditorStepSwitch) : render(ChapterEditor);
   if (chapters.length > 0) {
     await screen.findByText(`${selectionStats.selected} of ${selectionStats.total} selected`);
   }
@@ -564,5 +567,82 @@ describe('nudging a timestamp with the arrow keys', () => {
     expect(screen.getByRole('button', { name: 'Save timestamp' })).toBeInTheDocument();
     await user.keyboard('{Enter}');
     expect(api.chapters.updateTimestamp).toHaveBeenCalledWith('c2', 119);
+  });
+});
+
+describe('scroll position across steps', () => {
+  function scrollPageTo(y: number) {
+    Object.defineProperty(window, 'scrollY', { value: y, configurable: true, writable: true });
+    window.dispatchEvent(new Event('scroll'));
+  }
+
+  // jsdom has no layout; a browser reports 0 once an open dialog fixes the body in place
+  async function openAddChapterDialog(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(screen.getAllByRole('button', { name: 'Add chapter after this one' })[1]);
+    await waitFor(() => expect(document.body.style.position).toBe('fixed'));
+    scrollPageTo(0);
+  }
+
+  async function leaveFor(step: string) {
+    emitWs('step_change', { new_step: step });
+    await waitFor(() => expect(screen.queryByRole('heading', { name: /Edit Chapters/ })).not.toBeInTheDocument());
+  }
+
+  beforeEach(() => {
+    savedChapterEditorScroll.set(null);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    scrollPageTo(0);
+  });
+
+  it('keeps the position when a cue scan replaces the editor while the dialog is open', async () => {
+    const { user } = await setup({ unmountOnStepChange: true });
+    scrollPageTo(2300);
+    await openAddChapterDialog(user);
+
+    await leaveFor('partial_scan_prep');
+    expect(get(savedChapterEditorScroll)).toBe(2300);
+  });
+
+  it('uses the position at the moment the dialog opens, even if its scroll event is still pending', async () => {
+    const { user } = await setup({ unmountOnStepChange: true });
+    scrollPageTo(1500);
+    Object.defineProperty(window, 'scrollY', { value: 2300, configurable: true, writable: true });
+    await openAddChapterDialog(user);
+
+    await leaveFor('partial_scan_prep');
+    expect(get(savedChapterEditorScroll)).toBe(2300);
+  });
+
+  it('keeps the position through a second scan started from the reopened dialog', async () => {
+    savedChapterEditorScroll.set(2300);
+    const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(((options: ScrollToOptions) => {
+      if (options.top !== undefined) scrollPageTo(options.top);
+    }) as typeof window.scrollTo);
+    const { user } = await setup({ unmountOnStepChange: true });
+    expect(scrollTo).toHaveBeenCalledWith({ top: 2300, behavior: 'instant' });
+    await openAddChapterDialog(user);
+
+    await leaveFor('partial_vad_analysis');
+    expect(get(savedChapterEditorScroll)).toBe(2300);
+  });
+
+  it('still saves a position after an earlier one was saved at the top', async () => {
+    savedChapterEditorScroll.set(0);
+    await setup({ unmountOnStepChange: true });
+    scrollPageTo(1500);
+
+    await leaveFor('partial_scan_prep');
+    expect(get(savedChapterEditorScroll)).toBe(1500);
+  });
+
+  it('does not carry the position over to another book', async () => {
+    await setup({ unmountOnStepChange: true });
+    scrollPageTo(1500);
+
+    await leaveFor('idle');
+    expect(get(savedChapterEditorScroll)).toBeNull();
   });
 });

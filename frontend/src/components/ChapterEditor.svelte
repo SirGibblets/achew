@@ -53,6 +53,17 @@
     timestamp: Date;
   }
 
+  // Steps the editor is left for only temporarily; its scroll position is kept for the return.
+  // Includes chapter_editing itself, for when the connection drops.
+  const RETURNING_STEPS = new Set([
+    'chapter_editing',
+    'partial_scan_prep',
+    'partial_audio_analysis',
+    'partial_vad_analysis',
+    'ai_cleanup',
+    'reviewing',
+  ]);
+
   let lastScrollY = 0;
   let loading = $state(false);
   let error = $state<string | null>(null);
@@ -188,11 +199,7 @@
     await tick();
 
     // Restore scroll if it hasn't been consumed by the pendingAddChapterDialog effect
-    const scrollToRestore = get(savedChapterEditorScroll);
-    if (scrollToRestore !== null && scrollToRestore > 0) {
-      savedChapterEditorScroll.set(null);
-      window.scrollTo({ top: scrollToRestore, behavior: 'instant' });
-    }
+    restoreSavedScroll();
 
     window.addEventListener('scroll', handleScroll, { passive: true });
     window.addEventListener('keydown', handleKeydown);
@@ -245,7 +252,10 @@
   }
 
   onDestroy(() => {
-    if (get(savedChapterEditorScroll) === null) {
+    // $session still holds the previous step while the step change tears the editor down
+    if (!RETURNING_STEPS.has(get(session).step)) {
+      savedChapterEditorScroll.set(null);
+    } else if (get(savedChapterEditorScroll) === null) {
       savedChapterEditorScroll.set(lastScrollY);
     }
     audio.stop();
@@ -307,7 +317,19 @@
   }
 
   function handleScroll() {
+    // An open dialog freezes the page with a fixed body, which reports a scroll position of 0.
+    // A scan can replace the editor before the position is back, so keep the one from before.
+    if (document.body.style.position === 'fixed') return;
     lastScrollY = window.scrollY;
+  }
+
+  function restoreSavedScroll() {
+    const saved = get(savedChapterEditorScroll);
+    if (saved === null) return;
+    // Clear it even when it's 0: a leftover value stops later positions from being saved
+    savedChapterEditorScroll.set(null);
+    lastScrollY = saved;
+    if (saved > 0) window.scrollTo({ top: saved, behavior: 'instant' });
   }
 
   // Keyboard shortcuts
@@ -654,6 +676,7 @@
   // AI cleanup
   async function processSelectedWithAI() {
     if ($selectionStats.selected === 0) return;
+    handleScroll();
     showAIConfirmation = true;
   }
 
@@ -685,6 +708,7 @@
   }
 
   function openAddChapterDialog(chapterId: string, defaultTab: string | null = null) {
+    handleScroll(); // The latest scroll event may not have arrived yet, and the dialog locks the page
     addChapterDialogChapterId = chapterId;
     addChapterDialogDefaultTab = defaultTab;
     showAddChapterDialog = true;
@@ -709,11 +733,7 @@
       pendingAddChapterDialog.set(null);
 
       // Restore scroll before the dialog opens (so its freeze captures the right position)
-      const scrollToRestore = get(savedChapterEditorScroll);
-      if (scrollToRestore !== null && scrollToRestore > 0) {
-        savedChapterEditorScroll.set(null);
-        window.scrollTo({ top: scrollToRestore, behavior: 'instant' });
-      }
+      restoreSavedScroll();
 
       openAddChapterDialog(chapter_id, open_tab);
     }
@@ -727,6 +747,7 @@
       .gotoReview()
       .then(() => session.loadActiveSession())
       .catch((err) => {
+        restoreSavedScroll();
         error = handleApiError(err);
       });
   }
