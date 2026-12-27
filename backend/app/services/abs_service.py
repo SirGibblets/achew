@@ -348,7 +348,7 @@ class ABSService:
         from ..models.abs import BookSearchResult
 
         try:
-            url = f"{self.config.url}/audiobookshelf/api/search/books"
+            url = f"{self.config.url}/api/search/books"
             params: Dict[str, str] = {"provider": provider, "fallbackTitleOnly": "1"}
             if title:
                 params["title"] = title

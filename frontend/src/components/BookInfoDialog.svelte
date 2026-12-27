@@ -2,6 +2,7 @@
   import { slide } from 'svelte/transition';
   import { tooltip } from '../actions/tooltip';
   import { session } from '../stores/session';
+  import { absItemUrl } from '../utils/absLinks';
   import { api } from '../utils/api';
   import { formatBytes, formatDuration, formatNameList } from '../utils/format';
   import CopyButton from './CopyButton.svelte';
@@ -57,8 +58,7 @@
 
   let totalSize = $derived(audioFiles.reduce((sum, f) => sum + (f.metadata?.size ?? 0), 0));
 
-  let absBase = $derived(absUrl ? absUrl.replace(/\/$/, '') : '');
-  let bookUrl = $derived(absBase && itemId ? `${absBase}/audiobookshelf/item/${itemId}` : '');
+  let bookUrl = $derived(absItemUrl(absUrl, itemId));
 
   $effect(() => {
     if (isOpen && !absFetched) {

@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import confetti from 'canvas-confetti';
   import { session } from '../stores/session';
+  import { absEmbedUrl, absItemUrl } from '../utils/absLinks';
   import { api } from '../utils/api';
   import { getCoverColors, getThemeColors } from '../utils/coverColors';
 
@@ -17,13 +18,8 @@
   let coverImageUrl = $derived($session.itemId ? `/api/audiobookshelf/covers/${$session.itemId}` : null);
   let chapterCount = $derived($session.selectionStats.selected || $session.chapters.length);
 
-  let absBase = $derived(absUrl ? absUrl.replace(/\/$/, '') : '');
-
-  let embedUrl = $derived(
-    absBase && $session.itemId ? `${absBase}/audiobookshelf/audiobook/${$session.itemId}/manage?tool=embed` : '',
-  );
-
-  let bookUrl = $derived(absBase && $session.itemId ? `${absBase}/audiobookshelf/item/${$session.itemId}` : '');
+  let embedUrl = $derived(absEmbedUrl(absUrl, $session.itemId));
+  let bookUrl = $derived(absItemUrl(absUrl, $session.itemId));
 
   onMount(async () => {
     try {
