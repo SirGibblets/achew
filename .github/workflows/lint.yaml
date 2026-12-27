@@ -21,8 +21,10 @@ jobs:
           version: "0.15.12"
           args: "format --check"
 
+  # Checks as macOS, with the macOS packages, because the MLX packages only install there.
+  # Pyright never runs them, so a Linux runner works.
   pyright:
-    runs-on: macos-latest
+    runs-on: ubuntu-22.04
     defaults:
       run:
         working-directory: backend
@@ -31,8 +33,9 @@ jobs:
       - uses: astral-sh/setup-uv@v8.1.0
         with:
           enable-cache: true
-      - run: uv sync --all-extras
-      - run: uv run pyright
+      - run: uv sync --all-extras --python-platform macos
+      # --no-sync: a plain `uv run` would swap the Linux packages back in.
+      - run: uv run --no-sync pyright --pythonplatform Darwin
 
   prettier:
     runs-on: ubuntu-22.04
