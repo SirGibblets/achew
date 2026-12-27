@@ -1,6 +1,12 @@
 import { get } from 'svelte/store';
 import { describe, expect, it, vi } from 'vitest';
-import { createSnippetTranscriber, snippetStatus, SNIPPET_DEDUPE_WINDOW } from './snippetTranscripts';
+import {
+  BULK_MAX_CONSECUTIVE_FAILURES,
+  createSnippetTranscriber,
+  snippetStatus,
+  snippetStatusLookup,
+  SNIPPET_DEDUPE_WINDOW,
+} from './snippetTranscripts';
 
 vi.mock('../utils/api', () => ({
   api: { chapters: { transcribeSnippet: vi.fn() } },
@@ -114,5 +120,129 @@ describe('createSnippetTranscriber', () => {
     calls[0].resolve('under key A');
     await flush();
     expect(snippetStatus(get(t), 7)).toEqual({ state: 'idle' });
+  });
+
+  describe('Transcribe All', () => {
+    it('works through the whole list in order, then ends the run', async () => {
+      const { fn, calls } = deferredTranscribe();
+      const t = createSnippetTranscriber(fn);
+      t.setCacheKey('key');
+      t.startBulk([30, 10, 20]);
+      expect(get(t).bulkRunning).toBe(true);
+
+      for (let i = 0; i < 3; i++) {
+        calls[i].resolve(`text ${i}`);
+        await flush();
+      }
+      expect(calls.map((c) => c.timestamp)).toEqual([30, 10, 20]);
+      expect(get(t).bulkRunning).toBe(false);
+      expect(get(t).bulkError).toBeNull();
+    });
+
+    it('follows a new order and still lets a manual request go first', async () => {
+      const { fn, calls } = deferredTranscribe();
+      const t = createSnippetTranscriber(fn);
+      t.setCacheKey('key');
+      t.startBulk([1, 2, 3, 4]);
+      t.reorderBulk([4, 3, 2, 1]);
+      expect(get(t).queue).toEqual([4, 3, 2]);
+      t.enqueue(2);
+      expect(get(t).queue).toEqual([2, 4, 3]);
+
+      calls[0].resolve('');
+      await flush();
+      expect(calls.map((c) => c.timestamp)).toEqual([1, 2]);
+    });
+
+    it('does not transcribe an item twice when the auto-queue covers it too', async () => {
+      const { fn, calls } = deferredTranscribe();
+      const t = createSnippetTranscriber(fn);
+      t.setCacheKey('key');
+      t.startBulk([1, 2, 3]);
+      t.setAutoQueue([2.2]);
+      for (let i = 0; i < 3; i++) {
+        calls[i].resolve('');
+        await flush();
+      }
+      expect(calls.map((c) => c.timestamp)).toEqual([1, 2.2, 3]);
+      expect(get(t).bulkRunning).toBe(false);
+    });
+
+    it('can be stopped, keeping what finished, and resumed', async () => {
+      const { fn, calls } = deferredTranscribe();
+      const t = createSnippetTranscriber(fn);
+      t.setCacheKey('key');
+      t.startBulk([1, 2, 3]);
+      t.stopBulk();
+      expect(get(t).bulkRunning).toBe(false);
+      calls[0].resolve('one');
+      await flush();
+      expect(calls).toHaveLength(1);
+
+      t.startBulk([1, 2, 3]);
+      expect(calls.map((c) => c.timestamp)).toEqual([1, 2]);
+    });
+
+    it('skips isolated failures, and retries them on the next run', async () => {
+      const { fn, calls } = deferredTranscribe();
+      const t = createSnippetTranscriber(fn);
+      t.setCacheKey('key');
+      t.startBulk([1, 2, 3, 4, 5]);
+      // Never enough in a row to give up
+      for (const [i, ok] of [false, false, true, false, false].entries()) {
+        if (ok) calls[i].resolve('fine');
+        else calls[i].reject(new Error('timeout'));
+        await flush();
+      }
+      expect(calls).toHaveLength(5);
+      expect(get(t).bulkRunning).toBe(false);
+      expect(get(t).bulkError).toBeNull();
+
+      t.startBulk([1, 2, 3, 4, 5]);
+      expect(calls.at(-1)?.timestamp).toBe(1);
+      expect(get(t).queue).toEqual([2, 4, 5]);
+    });
+
+    it('gives up after repeated failures and says why', async () => {
+      const { fn, calls } = deferredTranscribe();
+      const t = createSnippetTranscriber(fn);
+      t.setCacheKey('key');
+      t.startBulk([1, 2, 3, 4, 5]);
+      for (let i = 0; i < BULK_MAX_CONSECUTIVE_FAILURES; i++) {
+        calls[i].reject(new Error('Server is down'));
+        await flush();
+      }
+      expect(calls).toHaveLength(BULK_MAX_CONSECUTIVE_FAILURES);
+      expect(get(t).bulkRunning).toBe(false);
+      expect(get(t).bulkError).toBe('Server is down');
+      expect(get(t).queue).toEqual([]);
+    });
+  });
+});
+
+describe('snippetStatusLookup', () => {
+  it('finds the first item within the window, like a plain scan', () => {
+    const results = [100.8, 100, 0, 7.5, 200.25].map((timestamp) => ({ timestamp, transcript: `at ${timestamp}` }));
+    const statusOf = snippetStatusLookup({
+      results,
+      queue: [50, 7.9],
+      active: 300,
+      bulkRunning: false,
+      bulkError: null,
+    });
+
+    for (let i = 0; i <= 3100; i++) {
+      const t = i / 10;
+      const near = (other: number) => Math.abs(other - t) <= SNIPPET_DEDUPE_WINDOW;
+      const result = results.find((r) => near(r.timestamp));
+      const expected = near(300)
+        ? { state: 'active' }
+        : near(50) || near(7.9)
+          ? { state: 'queued' }
+          : result
+            ? { state: 'done', transcript: result.transcript }
+            : { state: 'idle' };
+      expect(statusOf(t), `t=${t}`).toEqual(expected);
+    }
   });
 });
