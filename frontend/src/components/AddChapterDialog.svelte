@@ -3,7 +3,14 @@
   import { tooltip } from '../actions/tooltip';
   import { api, handleApiError } from '../utils/api';
   import { audio, currentSegmentId, isPlaying } from '../stores/audio';
-  import { snippetStatus, snippetTranscripts } from '../stores/snippetTranscripts';
+  import {
+    BULK_MAX_CONSECUTIVE_FAILURES,
+    snippetStatus,
+    snippetStatusLookup,
+    snippetTranscripts,
+    type SnippetStatus,
+  } from '../stores/snippetTranscripts';
+  import { findMatches, highlightMatches, parseSearch } from '../utils/transcriptSearch';
   import DocLink from './DocLink.svelte';
 
   import ArrowDown from '@lucide/svelte/icons/arrow-down';
@@ -19,6 +26,8 @@
   import Play from '@lucide/svelte/icons/play';
   import Mic from '@lucide/svelte/icons/mic';
   import ScanSearch from '@lucide/svelte/icons/scan-search';
+  import Search from '@lucide/svelte/icons/search';
+  import Square from '@lucide/svelte/icons/square';
   import X from '@lucide/svelte/icons/x';
 
   interface EditorSettings {
@@ -149,13 +158,96 @@
     return cues;
   }
 
-  // Timestamps of the active tab's rows, top to bottom as displayed
-  function getListedTimestamps(): number[] {
-    if (!addOptions) return [];
-    if (activeTab === 'detected_cue') return getSortedDetectedCues().map((c) => c.timestamp);
-    if (activeTab === 'deleted') return addOptions.deleted.map((c) => c.timestamp);
-    return addOptions.chapter_refs?.[activeTab]?.map((c) => c.timestamp) ?? [];
+  // A candidate in one of the tables. `title` is empty for detected cues, `gap` is 0 for the rest.
+  interface CandidateRow {
+    timestamp: number;
+    title: string;
+    gap: number;
   }
+
+  // A tab's full list, top to bottom in its current order (the filter doesn't apply here)
+  function getRows(tab: string): CandidateRow[] {
+    if (!addOptions) return [];
+    if (tab === 'detected_cue') return getSortedDetectedCues().map((c) => ({ ...c, title: '' }));
+    const chapters = tab === 'deleted' ? addOptions.deleted : (addOptions.chapter_refs?.[tab] ?? []);
+    return chapters.map((c) => ({ timestamp: c.timestamp, title: c.title, gap: 0 }));
+  }
+
+  // Separate from the statuses below, so the list is only sorted again when it changes
+  let activeRows = $derived(getRows(activeTab));
+
+  type ListedRow = CandidateRow & { status: SnippetStatus };
+  // Rows whose status didn't change keep their identity, so only the changed ones re-render: every
+  // transcription updates the store, and a long gap between chapters can hold thousands of cues
+  const rowCache = new WeakMap<CandidateRow, ListedRow>();
+
+  function sameStatus(a: SnippetStatus, b: SnippetStatus) {
+    if (a.state === 'done' && b.state === 'done') return a.transcript === b.transcript;
+    if (a.state === 'error' && b.state === 'error') return a.error === b.error;
+    return a.state === b.state;
+  }
+
+  let listedRows = $derived.by(() => {
+    const statusOf = snippetStatusLookup($snippetTranscripts);
+    return activeRows.map((row) => {
+      const status = statusOf(row.timestamp);
+      const cached = rowCache.get(row);
+      if (cached && sameStatus(cached.status, status)) return cached;
+      const listed = { ...row, status };
+      rowCache.set(row, listed);
+      return listed;
+    });
+  });
+  let remainingCount = $derived(listedRows.filter((row) => row.status.state !== 'done').length);
+
+  let filterQuery = $state('');
+  let search = $derived(parseSearch(filterQuery));
+  let visibleRows = $derived.by(() => {
+    if (!search) return listedRows;
+    const active = search;
+    return listedRows.filter(
+      ({ title, status }) =>
+        findMatches(title, active).length > 0 ||
+        (status.state === 'done' && findMatches(status.transcript, active).length > 0),
+    );
+  });
+
+  // The list keeps its height while filtering, so the dialog doesn't resize under the user's typing
+  let tabContent = $state<HTMLElement | null>(null);
+  let filteringHeight = $state<number | null>(null);
+
+  function setFilter(value: string) {
+    if (!filterQuery && value) filteringHeight = tabContent?.offsetHeight ?? null;
+    if (!value) filteringHeight = null;
+    filterQuery = value;
+  }
+
+  function handleFilterKeydown(event: KeyboardEvent) {
+    // The first Escape clears the filter; the next one closes the dialog
+    if (event.key === 'Escape' && filterQuery) {
+      event.stopPropagation();
+      setFilter('');
+    }
+  }
+
+  // The tab whose list Transcribe All is working through; it carries on when another tab is opened
+  let bulkTab = $state<string | null>(null);
+  let bulkRunningHere = $derived($snippetTranscripts.bulkRunning && bulkTab === activeTab);
+  let bulkErrorHere = $derived(bulkTab === activeTab ? $snippetTranscripts.bulkError : null);
+
+  function toggleTranscribeAll() {
+    if (bulkRunningHere) {
+      snippetTranscripts.stopBulk();
+      return;
+    }
+    bulkTab = activeTab;
+    snippetTranscripts.startBulk(activeRows.map((row) => row.timestamp));
+  }
+
+  // Follow the list's sort order during a Transcribe All run
+  $effect(() => {
+    if (isOpen && bulkTab) snippetTranscripts.reorderBulk(getRows(bulkTab).map((row) => row.timestamp));
+  });
 
   function toggleAutoAsr(enabled: boolean) {
     autoAsrOverride = enabled;
@@ -227,9 +319,13 @@
     };
   }
 
-  // Keep the auto-queue in step with the rows in view; disabling (or closing) stops queueing
+  // Keep the auto-queue in step with the rows in view; disabling (or closing) stops queueing. During
+  // Transcribe All every row is queued already, in list order.
   $effect(() => {
-    const timestamps = isOpen && autoAsrEnabled ? getListedTimestamps().filter((t) => rowsInView.has(t)) : [];
+    const timestamps =
+      isOpen && autoAsrEnabled && !bulkRunningHere
+        ? activeRows.map((row) => row.timestamp).filter((t) => rowsInView.has(t))
+        : [];
     if (timestamps.length === 0) {
       snippetTranscripts.setAutoQueue([]);
       return;
@@ -409,6 +505,8 @@
       error = null;
       scanning = false;
       autoAsrOverride = null;
+      bulkTab = null;
+      setFilter('');
       snippetTranscripts.clearQueue();
     }
   });
@@ -468,6 +566,8 @@
     error = null;
     scanning = false;
     autoAsrOverride = null;
+    bulkTab = null;
+    setFilter('');
     snippetTranscripts.clearQueue();
     isOpen = false;
   }
@@ -485,27 +585,93 @@
   }
 </script>
 
-{#snippet transcriptHeader()}
-  <th class="transcript-header">
-    <div class="transcript-header-content">
-      Transcript
+{#snippet highlighted(text: string)}
+  {#each highlightMatches(text, search) as segment}{#if segment.hit}<mark>{segment.text}</mark
+      >{:else}{segment.text}{/if}{/each}
+{/snippet}
+
+{#snippet transcriptToolbar()}
+  <div class="transcript-toolbar">
+    <div class="toolbar-controls">
+      <div class="filter-field">
+        <Search size="16" />
+        <input
+          type="text"
+          class="filter-input"
+          value={filterQuery}
+          oninput={(e) => setFilter(e.currentTarget.value)}
+          onkeydown={handleFilterKeydown}
+          placeholder={activeTab === 'detected_cue' ? 'Filter by transcript…' : 'Filter by title or transcript…'}
+          aria-label="Filter"
+          autocomplete="off"
+          spellcheck="false"
+        />
+        {#if filterQuery}
+          <button class="filter-clear" onclick={() => setFilter('')} aria-label="Clear filter">
+            <X size="16" />
+          </button>
+        {/if}
+      </div>
       <label
         class="auto-asr-toggle"
         use:tooltip={'Automatically transcribe the items in view, top to bottom, using your ASR "Transcription Length"'}
       >
         <input type="checkbox" checked={autoAsrEnabled} onchange={(e) => toggleAutoAsr(e.currentTarget.checked)} />
-        <span>Auto<span class="auto-asr-label-long">&nbsp;Transcribe</span></span>
+        <span>Auto Transcribe</span>
       </label>
+      <button
+        class="btn btn-secondary transcribe-all-button"
+        onclick={toggleTranscribeAll}
+        disabled={!bulkRunningHere && remainingCount === 0}
+        use:tooltip={bulkRunningHere
+          ? 'Stop after the current item; finished transcripts are kept'
+          : 'Transcribe every item in this list, top to bottom, including the ones out of view'}
+      >
+        {#if bulkRunningHere}
+          <Square size="14" />
+          Stop
+        {:else}
+          <Mic size="14" />
+          Transcribe All
+        {/if}
+      </button>
     </div>
-  </th>
+    <div class="toolbar-status">
+      {#if search}
+        <span class="match-count">{visibleRows.length} {visibleRows.length === 1 ? 'match' : 'matches'}</span>
+        <span aria-hidden="true">·</span>
+      {/if}
+      {#if remainingCount > 0}
+        <span>{remainingCount} of {listedRows.length} not transcribed yet</span>
+      {:else}
+        <span>All {listedRows.length} transcribed</span>
+      {/if}
+      {#if bulkErrorHere}
+        <span class="bulk-error" title={bulkErrorHere}>
+          Stopped after {BULK_MAX_CONSECUTIVE_FAILURES} errors in a row: {bulkErrorHere}
+        </span>
+      {/if}
+    </div>
+  </div>
 {/snippet}
 
-{#snippet transcriptCell(timestamp: number)}
-  {@const status = snippetStatus($snippetTranscripts, timestamp)}
+{#snippet noMatches()}
+  <div class="empty-cues-state">
+    {#if remainingCount > 0 && !bulkRunningHere}
+      No matches so far. Use Transcribe All to check the items that aren't transcribed yet.
+    {:else if remainingCount > 0}
+      No matches so far. Matches will show up here as items are transcribed.
+    {:else}
+      No matches.
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet transcriptCell(timestamp: number, status: SnippetStatus)}
   <td class="transcript-cell">
     {#if status.state === 'done'}
       {#if status.transcript}
-        <span class="transcript-text" title={status.transcript}>{status.transcript}</span>
+        <span class="transcript-text" title={status.transcript}>{@render highlighted(status.transcript)}</span>
       {:else}
         <span class="no-speech">&lt;no speech&gt;</span>
       {/if}
@@ -595,8 +761,16 @@
               {/each}
             </div>
 
+            {#if listedRows.length > 0}
+              {@render transcriptToolbar()}
+            {/if}
+
             <!-- Tab Content -->
-            <div class="tab-content">
+            <div
+              class="tab-content"
+              bind:this={tabContent}
+              style:min-height={filteringHeight !== null ? `${filteringHeight}px` : undefined}
+            >
               {#if activeTab === 'timestamp'}
                 <div class="timestamp-tab-wrapper">
                   <div class="timestamp-input-section">
@@ -663,7 +837,7 @@
               {:else if activeTab === 'detected_cue'}
                 <div class="cue-tab-wrapper">
                   <div class="cue-list-scroll">
-                    {#if getSortedDetectedCues().length > 0}
+                    {#if visibleRows.length > 0}
                       <div class="cue-table-section">
                         <table class="cue-table">
                           <thead>
@@ -690,11 +864,11 @@
                                   {/if}
                                 {/if}
                               </th>
-                              {@render transcriptHeader()}
+                              <th class="transcript-header">Transcript</th>
                             </tr>
                           </thead>
                           <tbody>
-                            {#each getSortedDetectedCues() as cue}
+                            {#each visibleRows as cue}
                               <tr
                                 class="cue-row clickable-row"
                                 use:trackInView={cue.timestamp}
@@ -735,12 +909,14 @@
                                 </td>
                                 <td class="gap-cell">{cue.gap.toFixed(1)}s</td>
                                 <td class="timestamp-cell">{formatTimestamp(cue.timestamp)}</td>
-                                {@render transcriptCell(cue.timestamp)}
+                                {@render transcriptCell(cue.timestamp, cue.status)}
                               </tr>
                             {/each}
                           </tbody>
                         </table>
                       </div>
+                    {:else if listedRows.length > 0}
+                      {@render noMatches()}
                     {:else}
                       <div class="empty-cues-state">
                         {#if addOptions.allow_normal_scan && addOptions.allow_vad_scan}
@@ -764,7 +940,7 @@
                           use:tooltip={'Scan this region for chapter cues using silence detection'}
                         >
                           <ScanSearch size="16" />
-                          Detect {getSortedDetectedCues().length > 0 ? 'Additional ' : ''}Cues
+                          Detect {listedRows.length > 0 ? 'Additional ' : ''}Cues
                         </button>
                       {/if}
                       {#if addOptions.allow_vad_scan}
@@ -775,7 +951,7 @@
                           use:tooltip={'Scan this region for chapter cues using voice activity detection (for dramatized audiobooks)'}
                         >
                           <AudioLines size="16" />
-                          Detect {getSortedDetectedCues().length > 0 ? 'Additional ' : ''}Cues [Dramatized]
+                          Detect {listedRows.length > 0 ? 'Additional ' : ''}Cues [Dramatized]
                         </button>
                       {/if}
                     </div>
@@ -790,11 +966,11 @@
                         <th style="width: 1px"></th>
                         <th style="width: 1px">Timestamp</th>
                         <th>Title</th>
-                        {@render transcriptHeader()}
+                        <th class="transcript-header">Transcript</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {#each addOptions.deleted as deletedChapter}
+                      {#each visibleRows as deletedChapter}
                         <tr
                           class="cue-row clickable-row"
                           use:trackInView={deletedChapter.timestamp}
@@ -834,12 +1010,17 @@
                             </button>
                           </td>
                           <td class="timestamp-cell">{formatTimestamp(deletedChapter.timestamp)}</td>
-                          <td class="title-cell">{deletedChapter.title}</td>
-                          {@render transcriptCell(deletedChapter.timestamp)}
+                          <td class="title-cell" title={deletedChapter.title}
+                            >{@render highlighted(deletedChapter.title)}</td
+                          >
+                          {@render transcriptCell(deletedChapter.timestamp, deletedChapter.status)}
                         </tr>
                       {/each}
                     </tbody>
                   </table>
+                  {#if visibleRows.length === 0}
+                    {@render noMatches()}
+                  {/if}
                 </div>
               {:else if addOptions.chapter_refs && addOptions.chapter_refs[activeTab]}
                 <div class="cue-table-section">
@@ -850,11 +1031,11 @@
                         <th style="width: 1px"></th>
                         <th style="width: 1px">Timestamp</th>
                         <th>Title</th>
-                        {@render transcriptHeader()}
+                        <th class="transcript-header">Transcript</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {#each addOptions.chapter_refs[activeTab] as chapter}
+                      {#each visibleRows as chapter}
                         <tr
                           class="cue-row clickable-row"
                           use:trackInView={chapter.timestamp}
@@ -892,12 +1073,15 @@
                             </button>
                           </td>
                           <td class="timestamp-cell">{formatTimestamp(chapter.timestamp)}</td>
-                          <td class="title-cell">{chapter.title}</td>
-                          {@render transcriptCell(chapter.timestamp)}
+                          <td class="title-cell" title={chapter.title}>{@render highlighted(chapter.title)}</td>
+                          {@render transcriptCell(chapter.timestamp, chapter.status)}
                         </tr>
                       {/each}
                     </tbody>
                   </table>
+                  {#if visibleRows.length === 0}
+                    {@render noMatches()}
+                  {/if}
                 </div>
               {/if}
             </div>
@@ -1318,23 +1502,97 @@
     padding-right: 1.5rem !important;
   }
 
-  .transcript-header-content {
-    display: flex;
-    align-items: center;
-    gap: 1rem;
-    white-space: nowrap;
-  }
-
   .auto-asr-toggle {
     display: inline-flex;
     align-items: center;
     gap: 0.35rem;
-    font-weight: 400;
     font-size: 0.8125rem;
     color: var(--text-secondary);
+    white-space: nowrap;
     cursor: pointer;
     user-select: none;
     accent-color: var(--primary);
+  }
+
+  .transcript-toolbar {
+    padding: 0.75rem 1.5rem 0.5rem;
+    border-top: 1px solid var(--border-color);
+  }
+
+  .toolbar-controls {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem 1rem;
+  }
+
+  .filter-field {
+    flex: 1 1 14rem;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0 0.5rem;
+    border: 1px solid var(--border-color);
+    border-radius: 0.25rem;
+    background: var(--bg-secondary);
+    color: var(--text-secondary);
+  }
+
+  .filter-field:focus-within {
+    border-color: var(--primary);
+  }
+
+  .filter-input {
+    flex: 1;
+    min-width: 0;
+    padding: 0.4rem 0;
+    border: none;
+    outline: none;
+    background: none;
+    color: var(--text-primary);
+    font-size: 0.875rem;
+  }
+
+  .filter-clear {
+    display: flex;
+    padding: 0.125rem;
+    border: none;
+    background: none;
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+
+  .filter-clear:hover {
+    color: var(--text-primary);
+  }
+
+  /* Wide enough for either label, so the toolbar doesn't shift when a run starts or stops */
+  .transcribe-all-button {
+    min-width: 8.5rem;
+    padding: 0.4rem 0.75rem;
+    white-space: nowrap;
+  }
+
+  .toolbar-status {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 0.4rem;
+    margin-top: 0.4rem;
+    color: var(--text-secondary);
+    font-size: 0.8125rem;
+  }
+
+  .match-count {
+    color: var(--text-primary);
+    font-weight: 500;
+  }
+
+  .bulk-error {
+    flex-basis: 100%;
+    color: var(--danger);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   /* max-width: 0 lets the cell take the leftover width and ellipsize instead of widening the table */
@@ -1468,9 +1726,14 @@
   }
 
   @media (max-width: 768px) {
-    /* Narrow dialogs leave the Transcript column little room; fall back to just "Auto" */
-    .auto-asr-label-long {
-      display: none;
+    /* Room for the checkbox and button to share a row under the filter */
+    .transcript-toolbar {
+      padding-left: 0;
+      padding-right: 0;
+    }
+
+    .toolbar-controls {
+      justify-content: space-between;
     }
 
     .modal-dialog {

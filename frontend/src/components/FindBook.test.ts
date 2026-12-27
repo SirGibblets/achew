@@ -16,6 +16,22 @@ vi.mock('../utils/api', () => ({
   },
 }));
 
+// The Chapter Search tab connects on mount. A real socket would reach whatever is running on
+// jsdom's default origin (localhost:3000), and jsdom throws if something there answers.
+vi.mock(import('../utils/websocket'), async (importOriginal) => {
+  const actual = await importOriginal();
+  class FakeManager {
+    url = '';
+    connect() {}
+    disconnect() {}
+    isConnected() {
+      return true;
+    }
+    send() {}
+  }
+  return { ...actual, WebSocketManager: FakeManager as unknown as typeof actual.WebSocketManager };
+});
+
 import { api } from '../utils/api';
 
 const INPUT_MODE_KEY = 'achew-last-input-mode';

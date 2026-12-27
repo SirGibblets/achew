@@ -49,9 +49,24 @@ The Detected Cues, Chapter Reference, and Deleted tabs have a **Transcript** col
 
 Click :lucide-mic:{ .icon-token } next to an item to transcribe it. Items are transcribed one at a time; clicking a queued item (:lucide-clock:{ .icon-token }) moves it to the front of the queue. Snippets that contain no speech show `<no speech>`, and long transcripts are shortened to fit (hover to see the full text).
 
-Check **Auto** in the column header to automatically transcribe the items currently in view, top to bottom in the current sort order. As you scroll, newly visible items are transcribed and items scrolled out of view are dropped from the queue. Unchecking it stops queueing new items, and achew remembers your choice. If you have never set it, Auto turns itself on once a transcription model is already loaded (for example, after you have transcribed something earlier in the session), so opening the dialog never starts a model download on its own.
+Check **Auto Transcribe** above the list to automatically transcribe the items currently in view, top to bottom in the current sort order. As you scroll, newly visible items are transcribed and items scrolled out of view are dropped from the queue. Unchecking it stops queueing new items, and achew remembers your choice. If you have never set it, Auto Transcribe turns itself on once a transcription model is already loaded (for example, after you have transcribed something earlier in the session), so opening the dialog never starts a model download on its own.
+
+Click :lucide-mic:{ .icon-token } **Transcribe All** to transcribe every item in the list, including the ones out of view, top to bottom in the current sort order. You can leave it running and come back later, as long as the dialog stays open. Click :lucide-square:{ .icon-token } **Stop** to end it early; finished transcripts are kept, and clicking **Transcribe All** again picks up where it left off. Items that fail are skipped, and it stops on its own after three failures in a row.
 
 Each snippet is as long as your **Transcription Length** [setting](../reference/transcription.md#configuring-transcription) (or shorter, if the next chapter starts sooner). Transcripts are kept for the rest of the session, until you start a new session or change your transcription settings, and items less than half a second apart share a transcript. If you close the dialog while an item is being transcribed, that item still finishes and its transcript is kept; anything still queued is dropped.
+
+### Filtering
+
+![Filtered cues](../img/add-chapter-filter-light.webp#only-light){ width="480" }
+![Filtered cues](../img/add-chapter-filter-dark.webp#only-dark){ width="480" }
+
+Type in the filter box above the list to show only the items whose transcript matches. On the Chapter Reference and Deleted tabs, titles are searched as well.
+
+- **Numbers match however they are written.** `7`, `VII`, `seven`, and `seventh` all find "Chapter 7", "Chapter Seven", and "Chapter the Seventh". Only the whole number matches, so `7` does not find "Chapter 17".
+- **Words match from their start**, ignoring case, accents, and punctuation, so `chap` finds "Chapter".
+- **Several words match as a phrase**, so `chapter 7` leaves out other mentions of the number seven.
+
+Items that have not been transcribed yet can't be searched by transcript. The line below the filter box shows how many are left, and new matches appear as they are transcribed. Use **Transcribe All** to cover the whole list.
 
 ## Add and Transcribe
 
