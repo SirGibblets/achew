@@ -18,6 +18,7 @@ class ProgressItem:
     message: str
     details: Dict[str, Any]
     epoch: int
+    generation: int
     is_step_change: bool
 
 
@@ -48,7 +49,11 @@ class ProgressDispatcher:
         self._stop = threading.Event()
 
         self._epoch: int = 0
+        # Bumped by supersede(); items queued under an older generation are dropped
+        self._generation: int = 0
         self._current_step: Optional[Step] = None
+        # Keeps an item's generation and is_step_change consistent with a concurrent supersede()
+        self._state_lock = threading.Lock()
 
         # Throttle: minimum seconds between progress broadcasts (step changes bypass this)
         self._min_interval: float = 1 / 15
@@ -62,6 +67,19 @@ class ProgressDispatcher:
         """Invalidate all in-flight callbacks from previous epoch."""
         self._epoch += 1
         self._current_step = None
+
+    def supersede(self, step: Step):
+        """Drop everything still queued because the app is announcing `step` directly.
+
+        Queued items can wait out the throttle interval, so without this an older step
+        change would reach clients after the direct one and put them back on its screen.
+        """
+        with self._state_lock:
+            self._generation += 1
+            self._current_step = step
+
+    def _is_stale(self, item: ProgressItem) -> bool:
+        return item.epoch != self._epoch or item.generation != self._generation
 
     def start(self):
         """Start the dispatcher. Must be called from the event loop thread."""
@@ -114,22 +132,24 @@ class ProgressDispatcher:
         if effective_epoch != self._epoch:
             return
 
-        is_step_change = step != self._current_step
-        self._current_step = step
+        with self._state_lock:
+            is_step_change = step != self._current_step
+            self._current_step = step
 
-        item = ProgressItem(
-            step=step,
-            percent=percent,
-            message=message or "",
-            details=details or {},
-            epoch=effective_epoch,
-            is_step_change=is_step_change,
-        )
+            item = ProgressItem(
+                step=step,
+                percent=percent,
+                message=message or "",
+                details=details or {},
+                epoch=effective_epoch,
+                generation=self._generation,
+                is_step_change=is_step_change,
+            )
 
-        try:
-            self._input_queue.put_nowait(item)
-        except queue.Full:
-            pass  # Unbounded queue; should never happen
+            try:
+                self._input_queue.put_nowait(item)
+            except queue.Full:
+                pass  # Unbounded queue; should never happen
 
     def scoped_callback(self) -> Callable:
         """Return a plain callback bound to the current epoch.
@@ -159,17 +179,23 @@ class ProgressDispatcher:
         Progress-only updates are throttled to self._min_interval seconds
         between sends. Step changes and feed entries always send immediately.
         """
+        # An item pulled while throttling that has to be handled next, ahead of the queue
+        pulled: Optional[ProgressItem] = None
+
         while not self._stop.is_set():
             try:
-                try:
-                    item = self._input_queue.get(timeout=1.0)
-                except queue.Empty:
-                    continue
+                if pulled is not None:
+                    item, pulled = pulled, None
+                else:
+                    try:
+                        item = self._input_queue.get(timeout=1.0)
+                    except queue.Empty:
+                        continue
 
                 if item is None:
                     break  # Shutdown signal
 
-                if item.epoch != self._epoch:
+                if self._is_stale(item):
                     continue
 
                 # Step changes and feed entries bypass throttling
@@ -189,7 +215,7 @@ class ProgressDispatcher:
                             latest = self._input_queue.get_nowait()
                             if latest is None:
                                 return  # Shutdown
-                            if latest.is_step_change or latest.epoch != self._epoch:
+                            if latest.is_step_change or self._is_stale(latest):
                                 break
                             # Don't skip feed entries during drain
                             if latest.details.get("feed_text"):
@@ -199,8 +225,8 @@ class ProgressDispatcher:
 
                     # If we pulled a step change or stale item, handle it next iteration
                     assert latest is not None  # the None case returns inside the drain loop above
-                    if latest.is_step_change or latest.epoch != self._epoch:
-                        self._input_queue.put(latest)
+                    if latest.is_step_change or self._is_stale(latest):
+                        pulled = latest
                         continue
 
                     remaining = self._min_interval - elapsed
@@ -233,11 +259,13 @@ class ProgressDispatcher:
                 if item is None:
                     break  # Shutdown signal
 
-                if item.epoch != self._epoch:
+                if self._is_stale(item):
                     continue
 
                 if item.is_step_change:
                     await self._broadcast_step_change(item.step)
+                    if self._is_stale(item):
+                        continue  # Superseded while the step change was being sent
 
                 await self._broadcast_progress(item.step, item.percent, item.message, item.details)
             except asyncio.CancelledError:

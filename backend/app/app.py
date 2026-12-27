@@ -48,7 +48,7 @@ class AppState:
             # Progress dispatcher
             self.progress_dispatcher = ProgressDispatcher(
                 broadcast_progress=self._handle_progress_update,
-                broadcast_step_change=self.broadcast_step_change,
+                broadcast_step_change=self._send_step_change,
             )
 
             # Transcription queue
@@ -187,11 +187,17 @@ class AppState:
         extras: Optional[dict] = None,
         error_message: Optional[str] = None,
     ):
-        """Broadcast step change to WebSocket connections"""
-        # Keep dispatcher's step tracking in sync so it correctly detects
-        # future step changes, even when this is called outside the dispatcher.
-        self.progress_dispatcher._current_step = new_step
+        """Broadcast step change to WebSocket connections, replacing any still queued in the dispatcher"""
+        self.progress_dispatcher.supersede(new_step)
+        await self._send_step_change(new_step, extras, error_message)
 
+    async def _send_step_change(
+        self,
+        new_step: Step,
+        extras: Optional[dict] = None,
+        error_message: Optional[str] = None,
+    ):
+        """Send a step change without touching the dispatcher, which uses this for its own queue"""
         logger.info(f"Broadcasting step change to {new_step.value}")
 
         data = {
