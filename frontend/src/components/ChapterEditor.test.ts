@@ -525,3 +525,44 @@ describe('realignment pins', () => {
     expect(screen.queryByRole('button', { name: 'Pin timestamp' })).not.toBeInTheDocument();
   });
 });
+
+describe('nudging a timestamp with the arrow keys', () => {
+  // Chapter 2 sits between chapters at 0:00 and 2:00, so it may move within 0:01–1:59
+  async function editChapter2(typed: string) {
+    vi.mocked(api.chapters.getNearbyCues).mockResolvedValue({ cues: [] } as never);
+    const { user } = await setup();
+    await user.click(screen.getByRole('button', { name: '1:00.00' }));
+    const input = screen.getByPlaceholderText('hh:mm:ss or seconds');
+    await user.clear(input);
+    await user.type(input, typed);
+    return { user, input };
+  }
+
+  it('saves a nudge that stays between the neighbouring chapters', async () => {
+    const { user, input } = await editChapter2('1:58');
+    await user.keyboard('{ArrowUp}');
+    expect(input).toHaveValue('1:59.00');
+    await user.keyboard('{Enter}');
+    expect(api.chapters.updateTimestamp).toHaveBeenCalledWith('c2', 119);
+  });
+
+  it.each([
+    ['next', '1:59', '{ArrowUp}', 'Timestamp must be at most 1:59.00'],
+    ['previous', '0:01', '{ArrowDown}', 'Timestamp must be at least 0:01.00'],
+  ])('blocks saving a nudge into the %s chapter', async (_neighbour, typed, key, message) => {
+    const { user } = await editChapter2(typed);
+    await user.keyboard(key);
+    expect(screen.getByRole('button', { name: message })).toBeInTheDocument();
+    await user.keyboard('{Enter}');
+    expect(api.chapters.updateTimestamp).not.toHaveBeenCalled();
+  });
+
+  it('clears the error when nudged back into range', async () => {
+    const { user } = await editChapter2('2:00');
+    expect(screen.queryByRole('button', { name: 'Save timestamp' })).not.toBeInTheDocument();
+    await user.keyboard('{ArrowDown}');
+    expect(screen.getByRole('button', { name: 'Save timestamp' })).toBeInTheDocument();
+    await user.keyboard('{Enter}');
+    expect(api.chapters.updateTimestamp).toHaveBeenCalledWith('c2', 119);
+  });
+});

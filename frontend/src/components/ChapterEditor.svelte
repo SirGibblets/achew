@@ -895,6 +895,18 @@
     }
   }
 
+  function nudgeTimestamp(delta: number, chapterId: string) {
+    if ($currentSegmentId && $currentSegmentId.startsWith('timestamp-edit-')) {
+      audio.stop();
+    }
+    const current = parseTimestampInput(timestampInputValue) || 0;
+    const nudged = Math.max(0, current + delta);
+    timestampInputValue = formatTimestamp(nudged);
+    currentJumpPosition = nudged;
+    // Setting the value from code fires no input event, so validate here as well
+    timestampValidationError = validateTimestamp(chapterId, nudged);
+  }
+
   function handleTimestampInputKeydown(event: KeyboardEvent, chapterId: string) {
     if (event.key === 'Enter') {
       event.preventDefault();
@@ -911,28 +923,16 @@
       event.preventDefault();
       if (event.shiftKey) {
         jumpToCue('next', chapterId);
-        return;
+      } else {
+        nudgeTimestamp(1, chapterId);
       }
-      if ($currentSegmentId && $currentSegmentId.startsWith('timestamp-edit-')) {
-        audio.stop();
-      }
-      const current = parseTimestampInput(timestampInputValue) || 0;
-      const nudged = current + 1;
-      timestampInputValue = formatTimestamp(nudged);
-      currentJumpPosition = nudged;
     } else if (event.key === 'ArrowDown') {
       event.preventDefault();
       if (event.shiftKey) {
         jumpToCue('prev', chapterId);
-        return;
+      } else {
+        nudgeTimestamp(-1, chapterId);
       }
-      if ($currentSegmentId && $currentSegmentId.startsWith('timestamp-edit-')) {
-        audio.stop();
-      }
-      const current = parseTimestampInput(timestampInputValue) || 0;
-      const nudged = Math.max(0, current - 1);
-      timestampInputValue = formatTimestamp(nudged);
-      currentJumpPosition = nudged;
     }
   }
 
