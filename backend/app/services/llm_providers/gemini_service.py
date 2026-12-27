@@ -13,10 +13,20 @@ from .base import AIService, ChapterList, IncrementalJSONParser, ModelInfo, Prov
 
 logger = logging.getLogger(__name__)
 
-# Display order by tier: cheap and good-enough first, the expensive flagships
-# last. Matched against the end of the model name, longest suffix first, so
-# "flash-lite" is not mistaken for "flash".
-_TIER_ORDER = (("flash-lite", 1), ("flash", 0), ("pro", 2), ("argon", 3))
+# Display order by tier: the newest generation first, then the older tiers, each
+# group cheapest first. Argon is deprecated, so it goes last. Matched against the
+# end of the model name, longest suffix first, so "flash-lite" is not mistaken
+# for "flash".
+_TIER_ORDER = (
+    ("helium", 0),
+    ("hydrogen", 1),
+    ("neon", 2),
+    ("carbon", 3),
+    ("flash-lite", 5),
+    ("flash", 4),
+    ("pro", 6),
+    ("argon", 7),
+)
 
 _VERSION_RE = re.compile(r"gemini-(\d+(?:\.\d+)?)")
 
@@ -263,9 +273,10 @@ class GeminiService(AIService):
                 if not model.name:
                     continue
 
+                # The SDK sets supported_actions to None when the API omits it
                 if (
                     "gemini" in model.name
-                    and "generateContent" in getattr(model, "supported_actions", [])
+                    and "generateContent" in (model.supported_actions or [])
                     and _tier_rank(model.name) is not None
                 ):
                     display_name = model.display_name or model.name.replace("models/", "").replace("-", " ").title()
