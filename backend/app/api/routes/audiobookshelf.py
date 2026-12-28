@@ -65,18 +65,9 @@ async def get_libraries():
         )
 
     try:
+        # Raises ABSConnectionError with a message for the user when ABS can't be used
         async with ABSService() as abs_service:
-            # Check if ABS server is accessible
-            if not await abs_service.health_check():
-                raise HTTPException(
-                    status_code=503,
-                    detail="Unable to connect to Audiobookshelf server",
-                )
-
-            # Get libraries from ABS
-            libraries = await abs_service.get_libraries()
-
-            return libraries
+            return await abs_service.get_libraries()
 
     except HTTPException:
         raise

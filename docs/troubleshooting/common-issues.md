@@ -1,5 +1,14 @@
 # Common Issues
 
+## Can't connect to Audiobookshelf
+
+Achew shows this message in place of the book search when it can't use your Audiobookshelf server. The text below it says why:
+
+- **The API key was rejected:** The key has expired, or was deactivated or deleted in Audiobookshelf. [Create a new API key](https://www.audiobookshelf.org/guides/api-keys/#creating-api-keys){:target="_blank"}, click **Audiobookshelf Setup**, and paste it in.
+- **The server couldn't be reached:** Make sure Audiobookshelf is running and that the machine running Achew can reach it at the configured URL, then click **Try Again**.
+
+You can check the connection at any time by going to **Settings -> Audiobookshelf Setup** and clicking **Verify**.
+
 ## Transcription crashes on Docker
 
 If Whisper transcription hangs or exits unexpectedly in Docker, your CPU may lack AVX2 support. Switch to the `legacy-cpu` image tag. See [Transcription → legacy-cpu](../reference/transcription.md#legacy-cpu-docker-image).

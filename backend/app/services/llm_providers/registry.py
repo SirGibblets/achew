@@ -106,12 +106,22 @@ class ProviderRegistry:
         return states
 
     async def validate_provider_config(self, provider_id: str, **config) -> tuple[bool, str]:
-        """Validate configuration for a specific provider and auto-save if successful"""
+        """Validate configuration for a specific provider and auto-save if successful.
+
+        Setup fields left out of `config` keep their saved value: the client only ever sees a
+        masked API key, so it omits the key when re-checking a saved provider.
+        """
         provider_class = self.get_provider_class(provider_id)
         if not provider_class:
             return False, f"Unknown provider: {provider_id}"
 
         try:
+            saved = await provider_class(_noop_progress).load_saved_config()
+            for field in provider_class.get_provider_info().setup_fields:
+                name = field["name"]
+                if name not in config and saved.get(name):
+                    config[name] = saved[name]
+
             provider = provider_class(_noop_progress, **config)
             valid, message = await provider.validate_config(**config)
 

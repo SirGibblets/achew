@@ -155,4 +155,59 @@ describe('FindBook', () => {
     await waitFor(() => expect(api.audiobookshelf.getRecentlyAdded).toHaveBeenCalled());
     expect(screen.queryByRole('group', { name: 'Recently added' })).not.toBeInTheDocument();
   });
+
+  describe('when Audiobookshelf cannot be used', () => {
+    const REJECTED = "Audiobookshelf rejected Achew's API key.";
+
+    it.each(['search', 'chapterSearch'])('explains it in place of the %s tab', async (mode) => {
+      localStorage.setItem(INPUT_MODE_KEY, mode);
+      vi.mocked(api.audiobookshelf.getLibraries).mockRejectedValue(new Error(REJECTED));
+      const onopenabssetup = vi.fn();
+      const user = userEvent.setup();
+      render(FindBook, { onopenabssetup });
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(REJECTED);
+      expect(screen.queryByRole('button', { name: 'Book Search' })).not.toBeInTheDocument();
+
+      await user.click(screen.getByRole('button', { name: 'Audiobookshelf Setup' }));
+      expect(onopenabssetup).toHaveBeenCalled();
+    });
+
+    it('brings the search back once a retry succeeds', async () => {
+      vi.mocked(api.audiobookshelf.getLibraries).mockRejectedValueOnce(new Error(REJECTED));
+      const user = userEvent.setup();
+      render(FindBook);
+
+      await user.click(await screen.findByRole('button', { name: 'Try Again' }));
+
+      await waitFor(() => expect(screen.getByPlaceholderText(/Search by title/)).toBeEnabled());
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    it('notices a connection that breaks while the page is open', async () => {
+      const user = userEvent.setup();
+      render(FindBook);
+      const input = screen.getByPlaceholderText(/Search by title/);
+      await waitFor(() => expect(input).toBeEnabled());
+
+      vi.mocked(api.audiobookshelf.getLibraries).mockRejectedValue(new Error(REJECTED));
+      vi.mocked(api.audiobookshelf.searchLibrary).mockRejectedValue(new Error(REJECTED));
+      await user.type(input, 'dune');
+
+      expect(await screen.findByRole('alert', undefined, { timeout: 2000 })).toHaveTextContent(REJECTED);
+    });
+
+    it('keeps the search when only the search failed', async () => {
+      const user = userEvent.setup();
+      render(FindBook);
+      const input = screen.getByPlaceholderText(/Search by title/);
+      await waitFor(() => expect(input).toBeEnabled());
+
+      vi.mocked(api.audiobookshelf.searchLibrary).mockRejectedValue(new Error('Failed to search library'));
+      await user.type(input, 'dune');
+
+      expect(await screen.findByText(/Search failed/, undefined, { timeout: 2000 })).toBeInTheDocument();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+  });
 });
