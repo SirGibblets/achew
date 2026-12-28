@@ -589,7 +589,7 @@
       {:else if currentView === 'submit_success'}
         <SubmitSuccess />
       {:else if currentView === 'find_book'}
-        <FindBook />
+        <FindBook onopenabssetup={gotoABSSetup} />
       {/if}
     {:else}
       <div class="text-center p-4">

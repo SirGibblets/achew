@@ -4,6 +4,7 @@
   import { session } from '../stores/session';
   import { api } from '../utils/api';
   import type { Book, LibrarySearchHit } from '../types/book';
+  import ABSConnectionProblem from './ABSConnectionProblem.svelte';
   import AudiobookCard from './AudiobookCard.svelte';
   import DocLink from './DocLink.svelte';
   import RecentBookCard from './RecentBookCard.svelte';
@@ -14,6 +15,12 @@
   import CircleQuestionMark from '@lucide/svelte/icons/circle-question-mark';
   import Clock from '@lucide/svelte/icons/clock';
   import X from '@lucide/svelte/icons/x';
+
+  interface Props {
+    onopenabssetup?: () => void;
+  }
+
+  let { onopenabssetup }: Props = $props();
 
   interface LibraryInfo {
     id: string;
@@ -64,6 +71,8 @@
   // Matched but never fetched, so only a narrower query can reach them.
   let unreachable = $derived(searchTotal - searchResults.length);
   let isLoadingLibraries = $state(false);
+  // Why Audiobookshelf can't be used. Replaces both tabs, since neither works without it.
+  let connectionError = $state('');
   let isSearching = $state(false);
   let isDebouncing = $state(false);
   let isStarting = $state(false);
@@ -145,6 +154,7 @@
       searchError = 'Search failed. Please try again.';
       searchResults = [];
       searchTotal = 0;
+      await checkConnection();
     } finally {
       isSearching = false;
       // Restore focus to search input after search
@@ -195,6 +205,21 @@
   // Search functionality
   let searchTimeout: ReturnType<typeof setTimeout> | undefined;
 
+  /** After a failed search, find out whether the search or the whole connection is broken. */
+  async function checkConnection() {
+    try {
+      await api.audiobookshelf.getLibraries();
+    } catch (error) {
+      connectionError = errorMessage(error);
+      // A retry has to load them again
+      libraries = [];
+    }
+  }
+
+  function errorMessage(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
+  }
+
   async function loadLibraries() {
     if (libraries.length > 0) return; // Already loaded
 
@@ -210,9 +235,10 @@
         const saved = savedId && libraries.find((l) => l.id === savedId);
         selectedLibrary = saved || libraries[0];
       }
+      connectionError = '';
     } catch (error) {
       console.error('Failed to load libraries:', error);
-      searchError = 'Failed to load libraries. Please check your connection.';
+      connectionError = errorMessage(error);
       libraries = [];
     } finally {
       isLoadingLibraries = false;
@@ -289,19 +315,17 @@
     localStorage.setItem(INPUT_MODE_STORAGE_KEY, 'chapterSearch');
   }
 
-  // Load libraries on component mount if starting in search mode
   import { onMount } from 'svelte';
 
+  // Chapter Search gets its libraries over its own socket, but this also checks the connection
   onMount(() => {
-    if (inputMode === 'search') {
-      loadLibraries();
-    }
+    void loadLibraries();
   });
 </script>
 
 <div class="session-start">
   <div class="start-content">
-    {#if !isChapterSearch}
+    {#if !isChapterSearch || connectionError}
       <div class="header-area" transition:slide={{ duration: 200 }}>
         <div class="header-section" transition:fade={{ duration: 33 }}>
           <img class="header-image header-image-light" src="/img/hero-light.webp" alt="Achew header" />
@@ -310,118 +334,175 @@
       </div>
     {/if}
 
-    <!-- Mode Selector -->
-    <div class="mode-selector">
-      <button class="mode-btn {inputMode === 'search' ? 'active' : ''}" onclick={switchToSearchMode} type="button">
-        Book Search
-      </button>
-      <button
-        class="mode-btn {inputMode === 'chapterSearch' ? 'active' : ''}"
-        onclick={switchToChapterSearchMode}
-        type="button"
-      >
-        Chapter Search
-      </button>
-    </div>
+    {#if connectionError}
+      <ABSConnectionProblem
+        message={connectionError}
+        retrying={isLoadingLibraries}
+        onretry={loadLibraries}
+        onopensetup={() => onopenabssetup?.()}
+      />
+    {:else}
+      {@render bookFinder()}
+    {/if}
+  </div>
+</div>
 
-    {#if inputMode === 'search'}
-      <!-- Search Interface -->
-      <div class="search-form">
-        <div class="search-input-container">
-          <!-- Library Dropdown -->
-          <select
-            class="library-select"
-            bind:value={selectedLibrary}
-            onchange={handleLibraryChange}
-            disabled={isLoadingLibraries || $session.loading}
-          >
-            {#if isLoadingLibraries}
-              <option>Loading libraries…</option>
-            {:else if libraries.length === 0}
-              <option>No libraries found</option>
-            {:else}
-              {#each libraries as library}
-                <option value={library}>{library.name}</option>
-              {/each}
-            {/if}
-          </select>
+{#snippet bookFinder()}
+  <!-- Mode Selector -->
+  <div class="mode-selector">
+    <button class="mode-btn {inputMode === 'search' ? 'active' : ''}" onclick={switchToSearchMode} type="button">
+      Book Search
+    </button>
+    <button
+      class="mode-btn {inputMode === 'chapterSearch' ? 'active' : ''}"
+      onclick={switchToChapterSearchMode}
+      type="button"
+    >
+      Chapter Search
+    </button>
+  </div>
 
-          <!-- Search Input -->
-          <div class="search-input-wrap">
-            <input
-              type="text"
-              class="search-input {searchError ? 'is-invalid' : ''} {isSearching ? 'is-searching' : ''} {isDebouncing
-                ? 'is-debouncing'
-                : ''}"
-              bind:value={searchQuery}
-              bind:this={searchInput}
-              placeholder="Search by title, author, series, narrator, or item ID…"
-              disabled={!selectedLibrary || $session.loading}
-              autocomplete="off"
-              spellcheck="false"
-            />
+  {#if inputMode === 'search'}
+    <!-- Search Interface -->
+    <div class="search-form">
+      <div class="search-input-container">
+        <!-- Library Dropdown -->
+        <select
+          class="library-select"
+          bind:value={selectedLibrary}
+          onchange={handleLibraryChange}
+          disabled={isLoadingLibraries || $session.loading}
+        >
+          {#if isLoadingLibraries}
+            <option>Loading libraries…</option>
+          {:else if libraries.length === 0}
+            <option>No libraries found</option>
+          {:else}
+            {#each libraries as library}
+              <option value={library}>{library.name}</option>
+            {/each}
+          {/if}
+        </select>
 
-            {#if searchQuery}
-              <button
-                type="button"
-                class="search-clear-icon"
-                aria-label="Clear search"
-                disabled={$session.loading}
-                onclick={clearSearchQuery}
-              >
-                <X size="16" color="var(--text-muted)" />
-              </button>
-            {/if}
+        <!-- Search Input -->
+        <div class="search-input-wrap">
+          <input
+            type="text"
+            class="search-input {searchError ? 'is-invalid' : ''} {isSearching ? 'is-searching' : ''} {isDebouncing
+              ? 'is-debouncing'
+              : ''}"
+            bind:value={searchQuery}
+            bind:this={searchInput}
+            placeholder="Search by title, author, series, narrator, or item ID…"
+            disabled={!selectedLibrary || $session.loading}
+            autocomplete="off"
+            spellcheck="false"
+          />
 
-            {#snippet helpContent()}
-              <div class="help-tooltip-content">
-                <p>
-                  Search the selected library by book title, subtitle, series, author, or narrator. Matching authors,
-                  series and narrators are expanded into their books, and results are ordered by how closely they match.
-                </p>
-                <p>
-                  You can also paste an Audiobookshelf item ID to go straight to one book. The item ID appears in the
-                  URL for a book, after <em>"/item/"</em>:
-                </p>
-                <code
-                  >https://your-abs-server.com/library/item/<span class="url-id-highlight"
-                    >6f0aa6e5-684a-4823-aaeb-1a15c7084902</span
-                  ></code
-                >
-              </div>
-            {/snippet}
+          {#if searchQuery}
             <button
               type="button"
-              class="search-help-icon"
-              aria-label="What you can search for"
-              use:tooltip={{ content: helpContent, maxWidth: 650, delay: 0 }}
+              class="search-clear-icon"
+              aria-label="Clear search"
+              disabled={$session.loading}
+              onclick={clearSearchQuery}
             >
-              <CircleQuestionMark size="16" color="var(--text-muted)" />
+              <X size="16" color="var(--text-muted)" />
             </button>
-          </div>
-        </div>
+          {/if}
 
-        {#if searchError}
-          <div class="invalid-feedback">
-            {searchError}
-          </div>
-        {/if}
+          {#snippet helpContent()}
+            <div class="help-tooltip-content">
+              <p>
+                Search the selected library by book title, subtitle, series, author, or narrator. Matching authors,
+                series and narrators are expanded into their books, and results are ordered by how closely they match.
+              </p>
+              <p>
+                You can also paste an Audiobookshelf item ID to go straight to one book. The item ID appears in the URL
+                for a book, after <em>"/item/"</em>:
+              </p>
+              <code
+                >https://your-abs-server.com/library/item/<span class="url-id-highlight"
+                  >6f0aa6e5-684a-4823-aaeb-1a15c7084902</span
+                ></code
+              >
+            </div>
+          {/snippet}
+          <button
+            type="button"
+            class="search-help-icon"
+            aria-label="What you can search for"
+            use:tooltip={{ content: helpContent, maxWidth: 650, delay: 0 }}
+          >
+            <CircleQuestionMark size="16" color="var(--text-muted)" />
+          </button>
+        </div>
       </div>
 
-      <!-- Item ID Result -->
-      {#if itemPreview}
-        <div class="item-result">
-          <div class="results-list">
+      {#if searchError}
+        <div class="invalid-feedback">
+          {searchError}
+        </div>
+      {/if}
+    </div>
+
+    <!-- Item ID Result -->
+    {#if itemPreview}
+      <div class="item-result">
+        <div class="results-list">
+          <AudiobookCard
+            title={itemPreview.title}
+            subtitle={itemPreview.subtitle}
+            duration={itemPreview.duration}
+            coverImageUrl={itemPreview.coverUrl}
+            fileCount={itemPreview.fileCount || 1}
+            seriesName={itemPreview.seriesName}
+            seriesSequence={itemPreview.seriesSequence}
+            authors={itemPreview.authors}
+            narrators={itemPreview.narrators}
+            size="compact"
+          >
+            {#snippet actions()}
+              <div class="search-result-actions">
+                <button
+                  class="btn btn-verify start-btn"
+                  disabled={$session.loading}
+                  onclick={() => startSession(itemPreviewId)}
+                >
+                  {#if isStarting || $session.loading}
+                    <span class="btn-spinner"></span>
+                    Processing…
+                  {:else}
+                    Start
+                    <ArrowRight size="14" />
+                  {/if}
+                </button>
+              </div>
+            {/snippet}
+          </AudiobookCard>
+        </div>
+      </div>
+    {/if}
+
+    <!-- Search Results -->
+    {#if searchResults.length > 0}
+      <div class="search-results">
+        <div class="results-list">
+          {#each visibleResults as hit (hit.book.id)}
+            {@const book = hit.book}
+            {@const meta = book.media.metadata}
+            {@const firstSeries = meta.series?.[0]}
             <AudiobookCard
-              title={itemPreview.title}
-              subtitle={itemPreview.subtitle}
-              duration={itemPreview.duration}
-              coverImageUrl={itemPreview.coverUrl}
-              fileCount={itemPreview.fileCount || 1}
-              seriesName={itemPreview.seriesName}
-              seriesSequence={itemPreview.seriesSequence}
-              authors={itemPreview.authors}
-              narrators={itemPreview.narrators}
+              title={meta.title}
+              subtitle={meta.subtitle}
+              duration={book.duration}
+              coverImageUrl={book.media.coverPath}
+              fileCount={book.media.numAudioFiles ?? book.media.audioFiles?.length ?? 1}
+              seriesName={firstSeries?.name ?? meta.seriesName}
+              seriesSequence={firstSeries?.sequence}
+              authors={meta.authors?.map((a) => a.name)}
+              narrators={meta.narrators}
+              highlightQuery={resultQuery}
               size="compact"
             >
               {#snippet actions()}
@@ -429,7 +510,7 @@
                   <button
                     class="btn btn-verify start-btn"
                     disabled={$session.loading}
-                    onclick={() => startSession(itemPreviewId)}
+                    onclick={() => startSession(book.id)}
                   >
                     {#if isStarting || $session.loading}
                       <span class="btn-spinner"></span>
@@ -442,108 +523,60 @@
                 </div>
               {/snippet}
             </AudiobookCard>
-          </div>
-        </div>
-      {/if}
-
-      <!-- Search Results -->
-      {#if searchResults.length > 0}
-        <div class="search-results">
-          <div class="results-list">
-            {#each visibleResults as hit (hit.book.id)}
-              {@const book = hit.book}
-              {@const meta = book.media.metadata}
-              {@const firstSeries = meta.series?.[0]}
-              <AudiobookCard
-                title={meta.title}
-                subtitle={meta.subtitle}
-                duration={book.duration}
-                coverImageUrl={book.media.coverPath}
-                fileCount={book.media.numAudioFiles ?? book.media.audioFiles?.length ?? 1}
-                seriesName={firstSeries?.name ?? meta.seriesName}
-                seriesSequence={firstSeries?.sequence}
-                authors={meta.authors?.map((a) => a.name)}
-                narrators={meta.narrators}
-                highlightQuery={resultQuery}
-                size="compact"
-              >
-                {#snippet actions()}
-                  <div class="search-result-actions">
-                    <button
-                      class="btn btn-verify start-btn"
-                      disabled={$session.loading}
-                      onclick={() => startSession(book.id)}
-                    >
-                      {#if isStarting || $session.loading}
-                        <span class="btn-spinner"></span>
-                        Processing…
-                      {:else}
-                        Start
-                        <ArrowRight size="14" />
-                      {/if}
-                    </button>
-                  </div>
-                {/snippet}
-              </AudiobookCard>
-            {/each}
-          </div>
-          {#if revealable > 0 || unreachable > 0}
-            <div class="results-footer">
-              <p class="results-count">
-                Showing {visibleResults.length} of {searchTotal} matches
-              </p>
-              {#if revealable > 0}
-                <button
-                  type="button"
-                  class="btn btn-secondary show-more-btn"
-                  onclick={() => (visibleCount += PAGE_SIZE)}
-                >
-                  Show {Math.min(PAGE_SIZE, revealable)} more
-                </button>
-              {:else}
-                <p class="results-count">Narrow your search to see the remaining {unreachable}.</p>
-              {/if}
-            </div>
-          {/if}
-        </div>
-      {/if}
-    {:else if inputMode === 'chapterSearch'}
-      <ChapterSearch />
-    {/if}
-
-    {#if !isChapterSearch}
-      <div class="start-docs">
-        <DocLink path="/getting-started/" text="Getting Started" featureName="Getting Started" />
-        &nbsp;·&nbsp;
-        <DocLink path="/getting-started/finding-a-book/" text="Finding a Book" featureName="Finding a Book" />
-      </div>
-    {/if}
-
-    <!-- Recently Added, standing in for results while the query is blank -->
-    {#if showRecent}
-      <fieldset class="recent-section" transition:fade={{ duration: 150 }}>
-        <legend class="recent-heading">
-          <Clock size="12" />
-          Recently added
-        </legend>
-        <div class="recent-grid">
-          {#each recentBooks as book (book.id)}
-            <RecentBookCard
-              title={book.media.metadata.title}
-              authors={book.media.metadata.authors?.map((a) => a.name)}
-              duration={book.duration}
-              coverImageUrl={book.media.coverPath}
-              addedAt={book.addedAt}
-              disabled={$session.loading}
-              busy={startingBookId === book.id}
-              onselect={() => startSession(book.id)}
-            />
           {/each}
         </div>
-      </fieldset>
+        {#if revealable > 0 || unreachable > 0}
+          <div class="results-footer">
+            <p class="results-count">
+              Showing {visibleResults.length} of {searchTotal} matches
+            </p>
+            {#if revealable > 0}
+              <button type="button" class="btn btn-secondary show-more-btn" onclick={() => (visibleCount += PAGE_SIZE)}>
+                Show {Math.min(PAGE_SIZE, revealable)} more
+              </button>
+            {:else}
+              <p class="results-count">Narrow your search to see the remaining {unreachable}.</p>
+            {/if}
+          </div>
+        {/if}
+      </div>
     {/if}
-  </div>
-</div>
+  {:else if inputMode === 'chapterSearch'}
+    <ChapterSearch />
+  {/if}
+
+  {#if !isChapterSearch}
+    <div class="start-docs">
+      <DocLink path="/getting-started/" text="Getting Started" featureName="Getting Started" />
+      &nbsp;·&nbsp;
+      <DocLink path="/getting-started/finding-a-book/" text="Finding a Book" featureName="Finding a Book" />
+    </div>
+  {/if}
+
+  <!-- Recently Added, standing in for results while the query is blank -->
+  {#if showRecent}
+    <fieldset class="recent-section" transition:fade={{ duration: 150 }}>
+      <legend class="recent-heading">
+        <Clock size="12" />
+        Recently added
+      </legend>
+      <div class="recent-grid">
+        {#each recentBooks as book (book.id)}
+          <RecentBookCard
+            title={book.media.metadata.title}
+            authors={book.media.metadata.authors?.map((a) => a.name)}
+            duration={book.duration}
+            coverImageUrl={book.media.coverPath}
+            addedAt={book.addedAt}
+            disabled={$session.loading}
+            busy={startingBookId === book.id}
+            onselect={() => startSession(book.id)}
+          />
+        {/each}
+      </div>
+    </fieldset>
+  {/if}
+{/snippet}
 
 <style>
   .session-start {

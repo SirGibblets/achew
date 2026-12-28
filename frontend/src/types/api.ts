@@ -71,6 +71,11 @@ export interface ABSConfigResponse {
   last_validated?: string | null;
 }
 
+export interface ABSValidationResponse {
+  valid: boolean;
+  message: string;
+}
+
 export interface ChaptersResponse {
   chapters: ChapterData[];
   selection_stats: SelectionStats;

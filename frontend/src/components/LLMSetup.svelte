@@ -23,6 +23,13 @@
 
   type FieldValue = string | boolean;
 
+  // Shown in the key field in place of a saved key, which never reaches the browser
+  const SAVED_KEY_MASK = '•'.repeat(52);
+
+  function isSavedKeyMask(value: FieldValue | undefined): boolean {
+    return typeof value === 'string' && value.startsWith('••••');
+  }
+
   let providers = $state<ProviderInfo[]>([]);
   let providerConfigs = $state<Record<string, Record<string, FieldValue>>>({});
   let originalConfigs = $state<Record<string, Record<string, FieldValue>>>({});
@@ -95,8 +102,8 @@
               } else if (savedValue) {
                 if (field.type === 'password') {
                   // Show placeholder for password fields if configured
-                  providerConfigs[provider.id][field.name] = '••••••••••••••••••••••••••••••••••••••••••••••••••••';
-                  originalConfigs[provider.id][field.name] = '***'; // Mark as existing
+                  providerConfigs[provider.id][field.name] = SAVED_KEY_MASK;
+                  originalConfigs[provider.id][field.name] = SAVED_KEY_MASK;
                 } else {
                   // Show actual value for non-password fields
                   providerConfigs[provider.id][field.name] = savedValue;
@@ -151,7 +158,7 @@
 
     // Update provider state to validating
     provider.validation_status = 'validating';
-    provider.validation_message = 'Validating…';
+    provider.validation_message = 'Verifying…';
     providers = [...providers];
 
     try {
@@ -177,7 +184,7 @@
     } catch (error) {
       console.error(`Validation error for ${providerId}:`, error);
       provider.validation_status = 'error';
-      provider.validation_message = error instanceof Error ? error.message : 'Validation failed';
+      provider.validation_message = error instanceof Error ? error.message : 'Verification failed';
       provider.is_configured = false;
     } finally {
       validating[providerId] = false;
@@ -243,16 +250,9 @@
 
     for (const field of provider.setup_fields) {
       const value = providerConfigs[providerId][field.name];
-      if (typeof value === 'boolean') {
-        config[field.name] = value;
-      } else if (value && !value.startsWith('••••')) {
-        config[field.name] = value;
-      } else if (originalConfigs[providerId][field.name] === '***') {
-        // Keep existing config - don't send placeholder
-        continue;
-      } else {
-        config[field.name] = value || '';
-      }
+      // Leaving the key out makes the backend check (and keep) the saved one
+      if (isSavedKeyMask(value)) continue;
+      config[field.name] = value ?? '';
     }
 
     return config;
@@ -267,13 +267,8 @@
       const originalValue = originalConfigs[providerId][field.name];
 
       // For password fields, if current value is placeholder, no change
-      if (field.type === 'password' && typeof currentValue === 'string' && currentValue.startsWith('••••')) {
+      if (field.type === 'password' && isSavedKeyMask(currentValue)) {
         continue;
-      }
-
-      // For password fields, if original was placeholder marker and current is different, it's a change
-      if (field.type === 'password' && originalValue === '***' && currentValue !== originalValue) {
-        return true;
       }
 
       // For all other cases, direct comparison
@@ -345,9 +340,9 @@
       case 'error':
         return provider.validation_message || 'Configuration Error';
       case 'validating':
-        return 'Validating…';
+        return 'Verifying…';
       case 'not_validated':
-        return provider.validation_message || 'Not Validated';
+        return provider.validation_message || 'Not Verified';
       case 'disabled':
         return 'Disabled';
       default:
@@ -357,7 +352,10 @@
 
   let statusMessage = $derived.by(() => {
     const enabledProviders = providers.filter((p) => p.is_enabled);
-    const configuredProviders = enabledProviders.filter((p) => p.validation_status === 'configured');
+    // A configured provider still counts while it's being checked again
+    const configuredProviders = enabledProviders.filter(
+      (p) => p.validation_status === 'configured' || (p.validation_status === 'validating' && p.is_configured),
+    );
 
     if (enabledProviders.length === 0) {
       return { text: 'No providers enabled', color: 'grey' };
@@ -495,26 +493,30 @@
           {/each}
 
           <!-- Provider Actions -->
-          {#if provider.is_enabled && provider.config_changed}
+          {#if provider.is_enabled}
             <div class="provider-actions">
-              <button
-                class="btn btn-cancel"
-                disabled={loading || validating[provider.id]}
-                onclick={() => cancelProviderChanges(provider.id)}
-              >
-                Cancel
-              </button>
+              {#if provider.config_changed}
+                <button
+                  class="btn btn-cancel"
+                  disabled={loading || validating[provider.id]}
+                  onclick={() => cancelProviderChanges(provider.id)}
+                >
+                  Cancel
+                </button>
+              {/if}
 
               <button
                 class="btn btn-validate"
+                class:unchanged={!provider.config_changed}
+                aria-label="Verify {provider.name}"
                 disabled={loading || validating[provider.id]}
                 onclick={() => validateProvider(provider.id)}
               >
                 {#if validating[provider.id]}
                   <span class="btn-spinner"></span>
-                  Validating…
+                  Verifying…
                 {:else}
-                  Validate
+                  Verify
                 {/if}
               </button>
             </div>
@@ -837,6 +839,18 @@
 
   .btn-validate:hover:not(:disabled) {
     background: var(--primary-hover);
+  }
+
+  /* With nothing to save, the button is only a re-check and shouldn't call for attention */
+  .btn-validate.unchanged {
+    background: transparent;
+    color: var(--text-primary);
+    border: 0.05rem solid color-mix(in srgb, var(--text-secondary) 45%, transparent);
+  }
+
+  .btn-validate.unchanged:hover:not(:disabled) {
+    background: transparent;
+    border-color: var(--text-secondary);
   }
 
   .btn-cancel:hover:not(:disabled) {

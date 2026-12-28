@@ -16,7 +16,7 @@
   let { onabsconfigured }: Props = $props();
 
   interface ValidationStatus {
-    valid: boolean;
+    state: 'success' | 'error' | 'subtle';
     message: string;
   }
 
@@ -29,7 +29,10 @@
   let absUrl = $state('');
   let absApiKey = $state('');
   let loading = $state(false);
-  let validationStatus = $state<ValidationStatus>({ valid: false, message: 'Not configured' });
+  let validationStatus = $state<ValidationStatus>({ state: 'subtle', message: 'Not Configured' });
+  let verifying = $state(false);
+  // Drops the result of a check whose URL or key has been edited since
+  let verifyRequest = 0;
   let configLoaded = $state(false);
   let isInitialSetup = $state(false);
 
@@ -43,13 +46,11 @@
       absUrl = data.url;
       if (data.api_key === '***') {
         absApiKey = '••••••••••••••••••••••••••••••••••••••••••••••••••••';
-        validationStatus = {
-          valid: data.validated,
-          message: data.validated ? 'Configured' : 'Not Configured',
-        };
+        // Being configured once doesn't mean the key still works, so check it now
+        if (data.url) void handleVerify();
       } else {
         absApiKey = '';
-        validationStatus = { valid: false, message: 'Not Configured' };
+        validationStatus = { state: 'subtle', message: 'Not Configured' };
       }
     } catch (error) {
       console.error('Failed to load ABS config:', error);
@@ -59,7 +60,37 @@
     }
   }
 
+  async function handleVerify() {
+    const request = ++verifyRequest;
+    verifying = true;
+    validationStatus = { state: 'subtle', message: 'Verifying…' };
+
+    let status: ValidationStatus;
+    try {
+      const result = await api.config.validateABS(absUrl.trim(), absApiKey.trim());
+      status = result.valid
+        ? { state: 'success', message: 'Connected' }
+        : { state: 'error', message: result.message || 'Verification failed' };
+    } catch (error) {
+      console.error('Error verifying the ABS connection:', error);
+      status = { state: 'error', message: error instanceof Error ? error.message : 'Network error' };
+    }
+
+    if (request !== verifyRequest) return;
+    validationStatus = status;
+    verifying = false;
+  }
+
+  function handleInput() {
+    verifyRequest++;
+    verifying = false;
+    validationStatus = { state: 'subtle', message: 'Not Verified' };
+  }
+
   async function handleVerifyAndSave() {
+    // This does its own check, so a separate one still running no longer matters
+    verifyRequest++;
+    verifying = false;
     try {
       loading = true;
 
@@ -82,14 +113,14 @@
         onabsconfigured?.();
       } else {
         if (data.errors?.abs) {
-          validationStatus = { valid: false, message: data.errors.abs };
+          validationStatus = { state: 'error', message: data.errors.abs };
         } else {
-          validationStatus = { valid: false, message: data.message ?? 'Validation failed' };
+          validationStatus = { state: 'error', message: data.message ?? 'Verification failed' };
         }
       }
     } catch (error) {
       console.error('Error in verify and save:', error);
-      validationStatus = { valid: false, message: 'Network error' };
+      validationStatus = { state: 'error', message: 'Network error' };
     } finally {
       loading = false;
     }
@@ -113,12 +144,6 @@
       loading = false;
     }
   }
-
-  let statusClass = $derived(
-    validationStatus.valid ? 'success' : validationStatus.message === 'Not Configured' ? 'subtle' : 'error',
-  );
-
-  let statusText = $derived(validationStatus.message || 'Not Configured');
 
   let showCancelButton = $derived(configLoaded && !isInitialSetup);
   let cancelDisabled = $derived(loading);
@@ -160,17 +185,17 @@
         <div class="provider-info">
           <div class="provider-title-row">
             <h2>Audiobookshelf Server</h2>
-            <div class="provider-status {statusClass}">
+            <div class="provider-status {validationStatus.state}" role="status">
               <div class="status-icon">
-                {#if statusClass === 'success'}
+                {#if validationStatus.state === 'success'}
                   <Check size="16" />
-                {:else if statusClass === 'error'}
+                {:else if validationStatus.state === 'error'}
                   <TriangleAlert size="16" />
                 {:else}
                   <Info size="16" />
                 {/if}
               </div>
-              <span class="status-text">{statusText}</span>
+              <span class="status-text">{validationStatus.message}</span>
             </div>
           </div>
           <p class="provider-desc">Enter your Audiobookshelf URL and API key.</p>
@@ -200,6 +225,7 @@
             data-bwignore
             data-form-type="other"
             bind:value={absUrl}
+            oninput={handleInput}
             placeholder="Include the http/https scheme, e.g. https://abs.your-server.com"
             disabled={loading}
           />
@@ -216,9 +242,21 @@
             data-bwignore
             data-form-type="other"
             bind:value={absApiKey}
+            oninput={handleInput}
             placeholder="*******"
             disabled={loading}
           />
+        </div>
+
+        <div class="provider-actions">
+          <button class="btn btn-cancel verify-btn" disabled={loading || verifying} onclick={handleVerify}>
+            {#if verifying}
+              <span class="btn-spinner"></span>
+              Verifying…
+            {:else}
+              Verify
+            {/if}
+          </button>
         </div>
       </div>
     </div>
@@ -230,7 +268,7 @@
       <button class="btn btn-verify" disabled={loading} onclick={handleVerifyAndSave}>
         {#if loading}
           <span class="btn-spinner"></span>
-          Verifying…
+          Saving…
         {:else}
           {isInitialSetup ? 'Continue' : 'Done'}
         {/if}
@@ -372,6 +410,18 @@
     flex-direction: column;
     gap: 0.25rem;
     margin-bottom: 0;
+  }
+
+  .provider-actions {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: 0.25rem;
+  }
+
+  .verify-btn {
+    padding: 0.5rem 1rem;
+    font-size: 0.9rem;
+    border: 0.05rem solid color-mix(in srgb, var(--text-secondary) 45%, transparent);
   }
 
   .field-hint {

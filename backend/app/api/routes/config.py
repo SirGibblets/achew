@@ -103,6 +103,11 @@ class HostedASRTestResponse(BaseModel):
     message: str
 
 
+def _resolve_abs_api_key(api_key: str) -> str:
+    """The key the setup page means: the saved one while the field still shows its mask"""
+    return get_app_config().abs.api_key if api_key.startswith("••••") else api_key.strip()
+
+
 async def validate_abs_connection(abs_url: str, abs_api_key: str) -> Dict[str, Any]:
     """Validate ABS connection by hitting the authorize endpoint"""
     try:
@@ -120,7 +125,7 @@ async def validate_abs_connection(abs_url: str, abs_api_key: str) -> Dict[str, A
             if response.status_code == 200:
                 return {"valid": True, "message": "ABS authorization successful"}
             elif response.status_code == 401:
-                return {"valid": False, "message": "Invalid API key - check your key"}
+                return {"valid": False, "message": "API key is invalid or has expired"}
             elif response.status_code == 404:
                 return {"valid": False, "message": "ABS server found but API endpoint not accessible"}
             else:
@@ -202,8 +207,12 @@ async def update_abs_config(request: ABSConfigRequest):
 
 @router.post("/config/abs/validate")
 async def validate_abs_config(request: ABSConfigRequest):
-    """Validate ABS configuration without saving"""
-    return await validate_abs_connection(request.url, request.api_key)
+    """Check the ABS connection without saving. A masked API key stands for the saved one."""
+    url = request.url.strip()
+    api_key = _resolve_abs_api_key(request.api_key)
+    if not url or not api_key:
+        return {"valid": False, "message": "Both server URL and API key are required"}
+    return await validate_abs_connection(url, api_key)
 
 
 class LLMSetupRequest(BaseModel):
@@ -324,15 +333,14 @@ async def handle_abs_setup(request: ABSSetupRequest):
 
             # Determine what values to use for validation and saving
             url_provided = request.url.strip()
-            api_key_is_placeholder = request.api_key.startswith("••••")
+            api_key = _resolve_abs_api_key(request.api_key)
 
-            # For validation, use existing API key if placeholder is sent
             validation_url = url_provided
-            validation_api_key = current_config.abs.api_key if api_key_is_placeholder else request.api_key
+            validation_api_key = api_key
 
             # For saving, use new values or keep existing ones
             save_url = url_provided if url_provided else current_config.abs.url
-            save_api_key = current_config.abs.api_key if api_key_is_placeholder else request.api_key
+            save_api_key = api_key
 
             # Validate if we have both URL and API key (either provided or from existing config)
             if validation_url and validation_api_key:
@@ -676,6 +684,9 @@ async def validate_llm_provider(provider_id: str, request: LLMProviderValidation
     """Validate a specific provider configuration"""
     try:
         valid, message = await validate_provider_config(provider_id, **request.config)
+        if valid:
+            # A valid config was saved; the next check may fall back to the saved API key
+            refresh_app_config()
         return LLMProviderValidationResponse(valid=valid, message=message)
 
     except Exception as e:

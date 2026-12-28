@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 import aiohttp
+from fastapi import HTTPException
 
 from ..core.config import get_app_config
 from ..models.abs import (
@@ -50,6 +51,31 @@ RECENTLY_ADDED_OVERFETCH = 3
 # total cap (a multi-GB audiobook over a slow or VPN link), so they drop the
 # total limit and only abort when no data arrives for sock_read seconds.
 DOWNLOAD_TIMEOUT = aiohttp.ClientTimeout(total=None, sock_connect=30, sock_read=300)
+
+# Listing libraries is quick, so a server that hasn't answered by now counts as unreachable
+LIBRARIES_TIMEOUT = aiohttp.ClientTimeout(total=15)
+
+
+class ABSConnectionError(HTTPException):
+    """Audiobookshelf can't be used at all: it's unreachable, or it rejects Achew's API key.
+
+    The detail is written for the user. An HTTPException, so REST routes and MCP tools both
+    pass it on as is. Statuses avoid 401 (it's not Achew's own login that failed) and 502
+    (which proxies like Cloudflare swap for their own error page).
+    """
+
+    @classmethod
+    def unreachable(cls) -> "ABSConnectionError":
+        return cls(
+            503, "Achew couldn't reach your Audiobookshelf server. Check that it's running and the URL is right."
+        )
+
+    @classmethod
+    def from_status(cls, status: int) -> "ABSConnectionError":
+        if status in (401, 403):
+            return cls(424, "Audiobookshelf rejected Achew's API key. It may have expired or been deleted.")
+        return cls(424, f"Audiobookshelf returned an unexpected response (HTTP {status}).")
+
 
 _library_cache: Dict[str, Dict] = {}
 _library_provider_cache: Dict[str, Optional[str]] = {}
@@ -414,31 +440,33 @@ class ABSService:
             return False
 
     async def get_libraries(self) -> List[Dict]:
-        """Fetch libraries filtered for book media type"""
+        """Fetch libraries filtered for book media type.
+
+        Raises ABSConnectionError when they can't be fetched, so an expired API key isn't
+        mistaken for a server without libraries.
+        """
         try:
             url = f"{self.config.url}/api/libraries"
-            async with self.session.get(url, headers=self._get_headers()) as resp:
-                if resp.status == 200:
-                    data = await resp.json()
-                    # Filter for book libraries only
-                    book_libraries = []
-                    if "libraries" in data:
-                        for library in data["libraries"]:
-                            if library.get("mediaType") == "book":
-                                book_libraries.append(
-                                    {
-                                        "id": library["id"],
-                                        "name": library["name"],
-                                        "mediaType": library["mediaType"],
-                                    }
-                                )
-                    return book_libraries
-                else:
+            async with self.session.get(url, headers=self._get_headers(), timeout=LIBRARIES_TIMEOUT) as resp:
+                if resp.status != 200:
                     logger.error(f"Failed to fetch libraries: {resp.status}")
-                    return []
-        except Exception as e:
-            logger.error(f"Error fetching libraries: {e}")
-            return []
+                    raise ABSConnectionError.from_status(resp.status)
+                data = await resp.json()
+        except (aiohttp.ContentTypeError, ValueError) as e:
+            # Something answered, but not with JSON: the URL probably points at another service
+            logger.error(f"Unexpected response fetching libraries: {e}")
+            raise ABSConnectionError(
+                424, "The server at your Audiobookshelf URL didn't answer like Audiobookshelf does."
+            )
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
+            logger.error(f"Error fetching libraries: {e!r}")
+            raise ABSConnectionError.unreachable()
+
+        return [
+            {"id": library["id"], "name": library["name"], "mediaType": library["mediaType"]}
+            for library in data.get("libraries", [])
+            if library.get("mediaType") == "book"
+        ]
 
     async def _get_filtered_library_items(
         self,
@@ -478,15 +506,24 @@ class ABSService:
         the `book` group carries library items; author, series and narrator matches
         name a collection that has to be expanded into its books separately. Results
         are de-duplicated across the groups and ordered by `MatchType`.
+
+        Raises ABSConnectionError when ABS is unreachable or rejects the API key.
         """
         try:
             url = f"{self.config.url}/api/libraries/{library_id}/search"
             params = {"q": query, "limit": limit}
             async with self.session.get(url, headers=self._get_headers(), params=params) as resp:
+                if resp.status in (401, 403):
+                    raise ABSConnectionError.from_status(resp.status)
                 if resp.status != 200:
                     logger.error(f"Failed to search library {library_id}: {resp.status}")
                     return LibrarySearchResponse(hits=[], total=0)
                 data = await resp.json()
+        except ABSConnectionError:
+            raise
+        except (aiohttp.ClientConnectionError, asyncio.TimeoutError) as e:
+            logger.error(f"Error searching library {library_id}: {e!r}")
+            raise ABSConnectionError.unreachable()
         except Exception as e:
             logger.error(f"Error searching library {library_id}: {e}")
             return LibrarySearchResponse(hits=[], total=0)

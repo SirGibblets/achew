@@ -10,7 +10,7 @@ This step is required, as Achew requires access to your Audiobookshelf server to
 2. In Achew's **Audiobookshelf Setup** screen, enter:
     - **Your Audiobookshelf Server URL:**  Including scheme and port, e.g. `http://192.168.1.10:13378` or `https://my-abs-server.com`
     - **API key:**  The key you just created.
-3. Click **Validate & Save**. Achew contacts the server and confirms the key is valid.
+3. Click **Continue**. Achew contacts the server, confirms the key is valid, and saves your settings. To check the connection without saving, click **Verify**.
 
 ## LLM Setup
 
@@ -29,7 +29,7 @@ Achew supports multiple LLM providers:
 | **LM Studio** | Local server | Free, unlimited |
 | **OpenAI-Compatible** | Self-hosted or cloud endpoint | Varies |
 
-At least one provider must be configured in order to use AI Cleanup. For each provider you want to enable, create and paste the API key (or host URL for local servers) and click **Validate**. See [LLM Providers](../getting-started/setup-llm-providers.md) for full setup details, including [free options](../getting-started/setup-llm-providers.md#free-options) if you don't have any paid accounts.
+At least one provider must be configured in order to use AI Cleanup. For each provider you want to enable, create and paste the API key (or host URL for local servers) and click **Verify**. See [LLM Providers](../getting-started/setup-llm-providers.md) for full setup details, including [free options](../getting-started/setup-llm-providers.md#free-options) if you don't have any paid accounts.
 
 ## After setup
 

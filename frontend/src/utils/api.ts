@@ -1,6 +1,7 @@
 import type {
   ABSConfigResponse,
   ABSLibrary,
+  ABSValidationResponse,
   AddOptionsResponse,
   AIOptions,
   ApplyTitleMapping,
@@ -566,6 +567,14 @@ export function handleApiError(error: unknown): string {
 export const config = {
   getABS() {
     return apiRequest<ABSConfigResponse>('/config/abs');
+  },
+
+  // Checks the connection without saving; a masked key stands for the saved one
+  validateABS(url: string, apiKey: string) {
+    return apiRequest<ABSValidationResponse>('/config/abs/validate', {
+      method: 'POST',
+      body: { url, api_key: apiKey },
+    });
   },
 
   getASRPreferences() {
