@@ -50,8 +50,10 @@ export function agentClientConfigs(url: string, token: string): AgentClientConfi
       id: 'claude-desktop',
       name: 'Claude Desktop',
       instructions:
-        'Add this to claude_desktop_config.json (Settings → Developer → Edit Config) and restart Claude Desktop. ' +
-        'It needs Node.js, which runs the mcp-remote bridge.',
+        'Add this to claude_desktop_config.json and restart Claude Desktop. To find the file, go to ' +
+        'Settings → Desktop App → Extensions → Manage → Local MCP Servers → Edit Config, ' +
+        'or search for "developer" in the settings. ' +
+        'The connection needs Node.js, which runs the mcp-remote bridge.',
       snippet: JSON.stringify(
         { mcpServers: { achew: { command: 'npx', args: remoteArgs, env: { ACHEW_AUTH: bearer } } } },
         null,
