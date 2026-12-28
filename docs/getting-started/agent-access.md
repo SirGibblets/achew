@@ -35,7 +35,7 @@ The server address is the address you open Achew at, followed by `/mcp`, for exa
 
 === "Claude Desktop"
 
-    Claude Desktop connects to local servers through the [mcp-remote](https://www.npmjs.com/package/mcp-remote){:target="_blank"} bridge, which needs [Node.js](https://nodejs.org){:target="_blank"}. Open **Settings → Developer → Edit Config**, add this to `claude_desktop_config.json`, and restart Claude Desktop:
+    Claude Desktop connects to local servers through the [mcp-remote](https://www.npmjs.com/package/mcp-remote){:target="_blank"} bridge, which needs [Node.js](https://nodejs.org){:target="_blank"}. Open **Settings → Desktop App → Extensions → Manage → Local MCP Servers → Edit Config** (or search for "developer" in the settings to get there quickly), add this to `claude_desktop_config.json`, and restart Claude Desktop:
 
     ```json
     {
