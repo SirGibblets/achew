@@ -673,7 +673,7 @@ class ProcessingPipeline:
                 rel_path = audio_file.metadata.relPath
                 size = audio_file.metadata.size
 
-                if cache is not None and cache.reuse(ino, rel_path, size, audio_file_path):
+                if cache is not None and await asyncio.to_thread(cache.reuse, ino, rel_path, size, audio_file_path):
                     # Cache hit: report the file as fully downloaded so the overall progress stays right
                     logger.info(f"Using cached copy of {rel_path} (ino {ino})")
                     download_progress(size, size, feed_text=f"Using cached copy of {rel_path}…")
@@ -753,7 +753,7 @@ class ProcessingPipeline:
         )
         if success:
             try:
-                cache.store(download_target, audio_file_path)
+                await asyncio.to_thread(cache.store, download_target, audio_file_path)
                 return True
             except OSError as e:
                 logger.warning(f"Could not store {rel_path} in the audio cache: {e}")
