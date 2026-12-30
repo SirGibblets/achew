@@ -92,6 +92,15 @@ class AudioCache:
         os.replace(download_target, entry)
         _expose(entry, link_path)
 
+    def discard(self, download_target: str) -> None:
+        """Delete a download that will not be kept, so a failed one cannot fill the cache disk."""
+        try:
+            os.remove(download_target)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            logger.warning(f"Could not remove partial cache download {download_target}: {e}")
+
     def _entry_path(self, ino: str, rel_path: str) -> Path:
         ext = os.path.splitext(rel_path)[1]
         return self.cache_dir / f"{ino}{ext}"

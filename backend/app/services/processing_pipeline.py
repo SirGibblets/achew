@@ -680,26 +680,38 @@ class ProcessingPipeline:
                     cache_hits += 1
                 else:
                     # Download into the cache when enabled (via a .part file, so a partial
-                    # download never passes for a complete entry), otherwise into the temp dir
-                    download_target = cache.download_target(ino, rel_path) if cache else audio_file_path
-                    success = await abs_service.download_audio_file(
-                        item_id,
-                        ino,
-                        download_target,
-                        download_progress,
-                        cancellation_check=lambda: self.step != Step.DOWNLOADING,
-                    )
-
-                    # Check for cancellation after each file download
-                    if self.step != Step.DOWNLOADING:
-                        logger.info("Download was cancelled after downloading file, stopping")
-                        return None
-
-                    if not success:
-                        raise RuntimeError(f"Failed to download audio file {i + 1}")
-
+                    # download never passes for a complete entry). The cache is only an
+                    # optimization, so when writing to it fails, download into the temp dir.
+                    via_cache = False
                     if cache is not None:
-                        cache.store(download_target, audio_file_path)
+                        via_cache = await self._download_via_cache(
+                            cache, abs_service, item_id, audio_file, audio_file_path, download_progress
+                        )
+
+                        # Check for cancellation after each file download
+                        if self.step != Step.DOWNLOADING:
+                            logger.info("Download was cancelled after downloading file, stopping")
+                            return None
+
+                        if not via_cache:
+                            logger.info(f"Downloading {rel_path} into the temp dir instead of the audio cache")
+
+                    if not via_cache:
+                        success = await abs_service.download_audio_file(
+                            item_id,
+                            ino,
+                            audio_file_path,
+                            download_progress,
+                            cancellation_check=lambda: self.step != Step.DOWNLOADING,
+                        )
+
+                        # Check for cancellation after each file download
+                        if self.step != Step.DOWNLOADING:
+                            logger.info("Download was cancelled after downloading file, stopping")
+                            return None
+
+                        if not success:
+                            raise RuntimeError(f"Failed to download audio file {i + 1}")
 
                 # Increment completed files counter and update total downloaded bytes
                 completed_files += 1
@@ -713,6 +725,40 @@ class ProcessingPipeline:
         except Exception as e:
             logger.error(f"Error during download: {e}")
             raise
+
+    async def _download_via_cache(
+        self,
+        cache: AudioCache,
+        abs_service,
+        item_id: str,
+        audio_file: AudioFile,
+        audio_file_path: str,
+        download_progress,
+    ) -> bool:
+        """Download ``audio_file`` into the cache and expose it at ``audio_file_path``.
+
+        Returns False, with the partial download removed, when the download failed
+        or the cache could not store it, so the caller downloads into the temp dir
+        instead: a full cache disk must not stop a book from opening. A cancelled
+        download also lands here as False; the caller checks for that itself.
+        """
+        rel_path = audio_file.metadata.relPath
+        download_target = cache.download_target(audio_file.ino, rel_path)
+        success = await abs_service.download_audio_file(
+            item_id,
+            audio_file.ino,
+            download_target,
+            download_progress,
+            cancellation_check=lambda: self.step != Step.DOWNLOADING,
+        )
+        if success:
+            try:
+                cache.store(download_target, audio_file_path)
+                return True
+            except OSError as e:
+                logger.warning(f"Could not store {rel_path} in the audio cache: {e}")
+        cache.discard(download_target)
+        return False
 
     async def _scan_library_files(self, abs_service: "ABSService") -> None:
         """Scan book.libraryFiles and create Reference objects."""

@@ -1,8 +1,9 @@
 """Tests for the opt-in audio file cache (app/services/audio_cache.py) and the download step that uses it."""
 
+import errno
 import os
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 import pytest
 
@@ -27,22 +28,47 @@ def audio_file(ino: str, rel_path: str = "book/part 1.mp3", size: int = len(AUDI
 
 
 class RecordingABSService:
-    """Stands in for ABSService: writes a canned payload instead of downloading."""
+    """Stands in for ABSService: writes a canned payload instead of downloading.
 
-    def __init__(self, payloads: Dict[str, bytes]):
+    ``fail_for`` marks download targets that must fail the way a full disk does:
+    part of the payload lands and False is returned, leaving the partial file.
+    """
+
+    def __init__(
+        self,
+        payloads: Dict[str, bytes],
+        fail_for: Optional[Callable[[str], bool]] = None,
+        on_call: Optional[Callable[[], None]] = None,
+    ):
         self.payloads = payloads
+        self.fail_for = fail_for
+        self.on_call = on_call
         self.calls: List[Tuple[str, str, str]] = []
 
     async def download_audio_file(self, book_id, ino, output_path, progress_callback=None, cancellation_check=None):
         self.calls.append((book_id, ino, output_path))
+        if self.on_call is not None:
+            self.on_call()
         payload = self.payloads[ino]
+        if self.fail_for is not None and self.fail_for(output_path):
+            Path(output_path).write_bytes(payload[: len(payload) // 2])
+            return False
         Path(output_path).write_bytes(payload)
+        if cancellation_check is not None and cancellation_check():
+            Path(output_path).unlink(missing_ok=True)
+            return False
         if progress_callback:
             progress_callback(len(payload), len(payload))
         return True
 
 
-async def run_download(monkeypatch, tmp_path: Path, cache_dir: Optional[Path], files: List[AudioFile]):
+async def run_download(
+    monkeypatch,
+    tmp_path: Path,
+    cache_dir: Optional[Path],
+    files: List[AudioFile],
+    service: Optional[RecordingABSService] = None,
+):
     """Run the download step with the cache pointed at ``cache_dir`` (None leaves caching off).
 
     Returns the step's result, the bytes available at each downloaded path, the
@@ -57,7 +83,7 @@ async def run_download(monkeypatch, tmp_path: Path, cache_dir: Optional[Path], f
     updates: List[Tuple[str, dict]] = []
     pipeline = ProcessingPipeline("item", lambda step, percent, message, details: updates.append((message, details)))
     pipeline.step = Step.DOWNLOADING
-    service = RecordingABSService({f.ino: AUDIO for f in files})
+    service = service or RecordingABSService({f.ino: AUDIO for f in files})
     try:
         result = await pipeline._download_audio_files(service, "item", files)
         contents = [Path(p).read_bytes() for p in result[0]]
@@ -123,6 +149,16 @@ class TestStoreAndReuse:
         cache.store(target, str(tmp_path / "link"))
 
         assert (tmp_path / "ino-1.m4b").is_file()
+
+    async def test_discard_removes_a_partial_download_and_tolerates_a_missing_one(self, tmp_path):
+        cache = AudioCache(tmp_path)
+        target = cache.download_target("ino-1", "book/part 1.mp3")
+
+        cache.discard(target)
+        Path(target).write_bytes(STALE)
+        cache.discard(target)
+
+        assert not Path(target).exists()
 
     async def test_reuse_misses_when_no_copy_exists(self, tmp_path):
         link = str(tmp_path / "link")
@@ -290,6 +326,63 @@ async def test_unusable_cache_directory_leaves_downloads_untouched(monkeypatch, 
 
     assert cache_hits == 0
     assert [target for _, _, target in calls] == paths
+
+
+async def test_failed_cache_download_falls_back_to_the_temp_dir(monkeypatch, tmp_path):
+    cache_dir = tmp_path / "cache"
+    # The cache disk fills up part-way through, like a full volume does
+    service = RecordingABSService({"ino-1": AUDIO}, fail_for=lambda target: target.endswith(".part"))
+
+    (paths, cache_hits), contents, calls, _ = await run_download(
+        monkeypatch, tmp_path, cache_dir, [audio_file("ino-1")], service
+    )
+
+    assert cache_hits == 0
+    assert [Path(target).name for _, _, target in calls] == ["ino-1.mp3.part", "part 1.mp3"]
+    assert calls[1][2] == paths[0]
+    assert contents == [AUDIO]
+    assert list(cache_dir.iterdir()) == []
+
+
+@pytest.mark.parametrize("failure", ["move", "expose"])
+async def test_cache_store_failure_falls_back_to_the_temp_dir(monkeypatch, tmp_path, failure):
+    def refuse(*_):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    if failure == "move":
+        monkeypatch.setattr(audio_cache_module.os, "replace", refuse)
+    else:
+        monkeypatch.setattr(audio_cache_module, "_expose", refuse)
+    cache_dir = tmp_path / "cache"
+
+    (paths, cache_hits), contents, calls, _ = await run_download(
+        monkeypatch, tmp_path, cache_dir, [audio_file("ino-1")]
+    )
+
+    assert cache_hits == 0
+    assert [Path(target).name for _, _, target in calls] == ["ino-1.mp3.part", "part 1.mp3"]
+    assert calls[1][2] == paths[0]
+    assert contents == [AUDIO]
+    assert not (cache_dir / "ino-1.mp3.part").exists()
+    # A copy that made it into the cache but could not be exposed is still worth keeping
+    assert (cache_dir / "ino-1.mp3").exists() == (failure == "expose")
+
+
+async def test_cancelled_cache_download_does_not_retry_into_the_temp_dir(monkeypatch, tmp_path):
+    cache_dir = tmp_path / "cache"
+    monkeypatch.setenv(ENV_VAR, str(cache_dir))
+    pipeline = ProcessingPipeline("item", lambda *_: None)
+    pipeline.step = Step.DOWNLOADING
+    service = RecordingABSService({"ino-1": AUDIO}, on_call=lambda: setattr(pipeline, "step", Step.IDLE))
+
+    try:
+        result = await pipeline._download_audio_files(service, "item", [audio_file("ino-1")])
+    finally:
+        pipeline.cleanup_all_files()
+
+    assert result is None
+    assert [Path(target).name for _, _, target in service.calls] == ["ino-1.mp3.part"]
+    assert list(cache_dir.iterdir()) == []
 
 
 def test_download_summary():
