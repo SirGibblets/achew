@@ -72,7 +72,7 @@ Contains the copies of uv, Node.js, and Python that native installs run with, an
 Disabled unless `ACHEW_AUDIO_CACHE_DIR` points at a writable directory. When enabled, Achew keeps a copy of every audio file it downloads from Audiobookshelf there and reuses it the next time you open the same book, even after a restart, instead of downloading it again. A copy is only fetched again when its size no longer matches the file on the server. Each book takes the same space in the cache as it does on the server.
 
 !!! warning "No automatic cleanup"
-    The cache has no size limit and never evicts files on its own. Delete the directory's contents to reclaim disk space; Achew downloads whatever it needs again next time.
+    The cache has no size limit and never evicts files on its own. While Achew isn't running, delete the directory's contents to reclaim disk space; Achew downloads whatever it needs again next time. Doing this with a book open breaks that session, since its audio is only a link into the cache.
 
 ## Back up
 
