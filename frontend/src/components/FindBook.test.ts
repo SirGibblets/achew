@@ -140,6 +140,67 @@ describe('FindBook', () => {
     expect(api.audiobookshelf.getRecentlyAdded).toHaveBeenCalledTimes(1);
   });
 
+  it('refreshes the recently added books on request', async () => {
+    vi.mocked(api.audiobookshelf.getRecentlyAdded).mockResolvedValue([recentBook('b1', 'Fresh Book')]);
+    const user = userEvent.setup();
+    render(FindBook);
+
+    const refresh = await screen.findByRole('button', { name: 'Refresh recently added' });
+
+    let respond: (books: never[]) => void = () => {};
+    vi.mocked(api.audiobookshelf.getRecentlyAdded).mockReturnValue(new Promise((resolve) => (respond = resolve)));
+    await user.click(refresh);
+    // The old list stays up meanwhile, and a second click doesn't ask twice.
+    await user.click(refresh);
+    expect(refresh).toHaveAttribute('aria-busy', 'true');
+    expect(screen.getByRole('button', { name: 'Start Fresh Book' })).toBeInTheDocument();
+    expect(api.audiobookshelf.getRecentlyAdded).toHaveBeenCalledTimes(2);
+
+    respond([recentBook('b2', 'Newer Book'), recentBook('b1', 'Fresh Book')]);
+    expect(await screen.findByRole('button', { name: 'Start Newer Book' })).toBeInTheDocument();
+    expect(refresh).toHaveAttribute('aria-busy', 'false');
+
+    // The refreshed list is the one kept for when the query is cleared.
+    const input = screen.getByPlaceholderText(/Search by title/);
+    await user.type(input, 'du');
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Recently added' })).not.toBeInTheDocument());
+    await user.clear(input);
+    expect(await screen.findByRole('button', { name: 'Start Newer Book' })).toBeInTheDocument();
+  });
+
+  it('brings the "ago" labels up to date on refresh', async () => {
+    const addedAt = Date.now() - 5 * 60_000;
+    const book = () => ({ ...(recentBook('b1', 'Fresh Book') as object), addedAt }) as never;
+    vi.mocked(api.audiobookshelf.getRecentlyAdded).mockImplementation(async () => [book()]);
+    const user = userEvent.setup();
+    render(FindBook);
+    expect(await screen.findByText('5m ago')).toBeInTheDocument();
+
+    const now = vi.spyOn(Date, 'now').mockReturnValue(addedAt + 20 * 60_000);
+    try {
+      await user.click(screen.getByRole('button', { name: 'Refresh recently added' }));
+      expect(await screen.findByText('20m ago')).toBeInTheDocument();
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('keeps the recently added books and says so when a refresh fails', async () => {
+    vi.mocked(api.audiobookshelf.getRecentlyAdded).mockResolvedValue([recentBook('b1', 'Fresh Book')]);
+    const user = userEvent.setup();
+    render(FindBook);
+
+    const refresh = await screen.findByRole('button', { name: 'Refresh recently added' });
+    vi.mocked(api.audiobookshelf.getRecentlyAdded).mockRejectedValueOnce(new Error('nope'));
+    await user.click(refresh);
+
+    expect(await screen.findByText(/Couldn't refresh/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Start Fresh Book' })).toBeInTheDocument();
+
+    await user.click(refresh);
+    await waitFor(() => expect(screen.queryByText(/Couldn't refresh/)).not.toBeInTheDocument());
+  });
+
   it('leaves the recently added section out when nothing was added recently', async () => {
     render(FindBook);
 

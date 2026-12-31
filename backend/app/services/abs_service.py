@@ -609,6 +609,9 @@ class ABSService:
 
         Asks ABS for the newest items directly rather than going through the
         whole-library cache, which would serve a stale list the moment a book lands.
+
+        Raises ABSConnectionError when ABS can't provide the list, so a failed refresh
+        isn't mistaken for a library with nothing new in it.
         """
         try:
             url = f"{self.config.url}/api/libraries/{library_id}/items"
@@ -616,11 +619,11 @@ class ABSService:
             async with self.session.get(url, headers=self._get_headers(), params=params) as resp:
                 if resp.status != 200:
                     logger.error(f"Failed to fetch recently added items for library {library_id}: {resp.status}")
-                    return []
+                    raise ABSConnectionError.from_status(resp.status)
                 data = await resp.json()
-        except Exception as e:
-            logger.error(f"Error fetching recently added items for library {library_id}: {e}")
-            return []
+        except (aiohttp.ClientConnectionError, asyncio.TimeoutError) as e:
+            logger.error(f"Error fetching recently added items for library {library_id}: {e!r}")
+            raise ABSConnectionError.unreachable()
 
         # ABS timestamps are epoch milliseconds.
         cutoff = (time.time() - window_days * 86400) * 1000
