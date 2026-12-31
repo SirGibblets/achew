@@ -80,10 +80,17 @@ async def fetch_and_announce(app_state: "AppState", pipeline: "ProcessingPipelin
     """Download and prepare the book, then move every client to workflow selection.
 
     Raises whatever `fetch_item` raised; the pipeline has already been torn down (and
-    clients sent back to the book search) by then.
+    clients sent back to the book search) by then. A cancelled download returns normally,
+    after sending clients back to the book search.
     """
     result = await pipeline.fetch_item(item_id)
     logger.info(f"Fetched item: {result}")
+
+    if not result["success"]:
+        # Another book may have been opened since the cancellation
+        if app_state.pipeline is None:
+            await app_state.broadcast_step_change(Step.IDLE)
+        return
 
     await app_state._broadcast_book_update()
 

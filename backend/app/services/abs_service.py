@@ -294,7 +294,11 @@ class ABSService:
         progress_callback=None,
         cancellation_check=None,
     ) -> bool:
-        """Download audio file with progress tracking and cancellation support"""
+        """Download audio file with progress tracking and cancellation support
+
+        Returns False when the download failed or cancellation_check stopped it. Cancelling
+        the task raises CancelledError, so callers don't mistake it for a failure and retry.
+        """
         try:
             url = f"{self.config.url}/api/items/{book_id}/file/{audio_file_ino}/download"
 
@@ -341,7 +345,7 @@ class ABSService:
                     os.remove(output_path)
             except Exception:
                 pass
-            return False
+            raise
         except Exception as e:
             logger.error(f"Error downloading audio file: {e!r}")
             return False
