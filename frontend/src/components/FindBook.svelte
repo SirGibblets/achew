@@ -14,6 +14,7 @@
   import ArrowRight from '@lucide/svelte/icons/arrow-right';
   import CircleQuestionMark from '@lucide/svelte/icons/circle-question-mark';
   import Clock from '@lucide/svelte/icons/clock';
+  import RotateCw from '@lucide/svelte/icons/rotate-cw';
   import X from '@lucide/svelte/icons/x';
 
   interface Props {
@@ -90,6 +91,9 @@
   // clearing the query or switching back to a library doesn't refetch.
   const recentCache = new Map<string, Book[]>();
   let recentBooks = $state<Book[]>([]);
+  let isRefreshingRecent = $state(false);
+  // Outlasts a quick refresh, so the icon always finishes the turn it's on.
+  let isRefreshIconSpinning = $state(false);
   let startingBookId = $state('');
   let showRecent = $derived(inputMode === 'search' && searchQuery.trim() === '' && recentBooks.length > 0);
 
@@ -185,6 +189,30 @@
     }
   }
 
+  /** Fetch the list again on request. The current one stays up until the new one arrives, or if it doesn't. */
+  async function refreshRecentlyAdded() {
+    if (!selectedLibrary || isRefreshingRecent) return;
+
+    const libraryId = selectedLibrary.id;
+    isRefreshingRecent = true;
+    isRefreshIconSpinning = true;
+    searchError = '';
+
+    try {
+      const books = await api.audiobookshelf.getRecentlyAdded(libraryId);
+      recentCache.set(libraryId, books);
+      if (selectedLibrary?.id === libraryId) {
+        recentBooks = books;
+      }
+    } catch (error) {
+      console.error('Failed to refresh recently added books:', error);
+      searchError = "Couldn't refresh the recently added books. Please try again.";
+      await checkConnection();
+    } finally {
+      isRefreshingRecent = false;
+    }
+  }
+
   // Handle starting a session from an item-ID lookup, a search result or a recently added book
   async function startSession(bookId: string) {
     isStarting = true;
@@ -205,7 +233,7 @@
   // Search functionality
   let searchTimeout: ReturnType<typeof setTimeout> | undefined;
 
-  /** After a failed search, find out whether the search or the whole connection is broken. */
+  /** After a failed search or refresh, find out whether just that or the whole connection is broken. */
   async function checkConnection() {
     try {
       await api.audiobookshelf.getLibraries();
@@ -555,10 +583,28 @@
 
   <!-- Recently Added, standing in for results while the query is blank -->
   {#if showRecent}
-    <fieldset class="recent-section" transition:fade={{ duration: 150 }}>
+    <fieldset class="recent-section" aria-labelledby="recent-heading-label" transition:fade={{ duration: 150 }}>
       <legend class="recent-heading">
         <Clock size="12" />
-        Recently added
+        <span id="recent-heading-label">Recently added</span>
+        <span class="recent-outline"></span>
+        <button
+          type="button"
+          class="recent-refresh"
+          aria-label="Refresh recently added"
+          aria-busy={isRefreshingRecent}
+          disabled={$session.loading}
+          onclick={refreshRecentlyAdded}
+          use:tooltip={'Check Audiobookshelf for new books'}
+        >
+          <span
+            class="recent-refresh-icon"
+            class:spinning={isRefreshIconSpinning}
+            onanimationiteration={() => (isRefreshIconSpinning = isRefreshingRecent)}
+          >
+            <RotateCw size="12" />
+          </span>
+        </button>
       </legend>
       <div class="recent-grid">
         {#each recentBooks as book (book.id)}
@@ -867,20 +913,24 @@
      it reads as a separate shelf rather than a page of search results. A fieldset
      draws that outline because the browser breaks its border around the legend
      natively — masking the dashes with a background can't match the dark theme's
-     gradient page background. */
+     gradient page background. The legend spans the whole top edge so the refresh
+     button can sit at its far end, and .recent-outline redraws the dashes between. */
   .recent-section {
+    --recent-outline: 1px dashed color-mix(in srgb, var(--accent-1) 45%, transparent);
     box-sizing: border-box;
     width: calc(100% + 14px);
     max-width: 622px;
     min-width: 0;
     margin: 2.25rem -7px 0;
     padding: 0 6px 6px;
-    border: 1px dashed color-mix(in srgb, var(--accent-1) 45%, transparent);
+    border: var(--recent-outline);
     border-radius: 20px;
   }
 
   .recent-heading {
-    margin-left: 0.75rem;
+    box-sizing: border-box;
+    width: calc(100% - 1.5rem);
+    margin: 0 0.75rem;
     padding: 0 0.5rem;
     display: flex;
     align-items: center;
@@ -890,6 +940,38 @@
     font-weight: 600;
     letter-spacing: 0.08em;
     text-transform: uppercase;
+  }
+
+  .recent-outline {
+    flex: 1;
+    margin: 0 0.15rem;
+    border-top: var(--recent-outline);
+  }
+
+  .recent-refresh {
+    display: flex;
+    padding: 0.125rem;
+    border: none;
+    background: none;
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+
+  .recent-refresh:hover:not(:disabled) {
+    color: var(--text-primary);
+  }
+
+  .recent-refresh:disabled {
+    cursor: not-allowed;
+    opacity: 0.6;
+  }
+
+  .recent-refresh-icon {
+    display: flex;
+  }
+
+  .recent-refresh-icon.spinning {
+    animation: spin 0.8s linear infinite;
   }
 
   .recent-grid {

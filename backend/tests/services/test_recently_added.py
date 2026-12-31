@@ -16,6 +16,7 @@ from app.services.abs_service import (
     RECENTLY_ADDED_LIMIT,
     RECENTLY_ADDED_OVERFETCH,
     RECENTLY_ADDED_WINDOW_DAYS,
+    ABSConnectionError,
     ABSService,
 )
 
@@ -38,16 +39,17 @@ def make_item(item_id: str, days_ago: float, has_audio: bool = True) -> dict:
 
 @pytest.fixture
 async def abs_server(monkeypatch):
-    state: dict = {"items": [], "params": None}
+    state: dict = {"items": [], "params": None, "status": 200, "server": None}
 
     async def list_items(request: web.Request) -> web.Response:
         state["params"] = dict(request.query)
-        return web.json_response({"results": state["items"]})
+        return web.json_response({"results": state["items"]}, status=state["status"])
 
     app = web.Application()
     app.router.add_get("/api/libraries/{library_id}/items", list_items)
     server = TestServer(app)
     await server.start_server()
+    state["server"] = server
 
     url = str(server.make_url("")).rstrip("/")
     monkeypatch.setattr(
@@ -94,3 +96,18 @@ async def test_requests_newest_first_with_headroom_for_ebooks(abs_server):
         "desc": "1",
         "limit": str(RECENTLY_ADDED_LIMIT * RECENTLY_ADDED_OVERFETCH),
     }
+
+
+@pytest.mark.parametrize("status", [401, 500])
+async def test_reports_an_error_response_instead_of_an_empty_list(abs_server, status):
+    abs_server["status"] = status
+    with pytest.raises(ABSConnectionError) as error:
+        await fetch(abs_server, [make_item("new", 1)])
+    assert error.value.status_code == 424
+
+
+async def test_reports_an_unreachable_server_instead_of_an_empty_list(abs_server):
+    await abs_server["server"].close()
+    with pytest.raises(ABSConnectionError) as error:
+        await fetch(abs_server, [])
+    assert error.value.status_code == 503
