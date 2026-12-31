@@ -31,6 +31,8 @@ ARG LEGACY_CPU=0
 ENV MODEL_CACHE_DIR="/root/.cache/huggingface/hub"
 # Tells the app it runs from this image, which updates by pulling a new one (see routes/update.py)
 ENV ACHEW_DOCKER="1"
+# Opt-in cache of audio files downloaded from Audiobookshelf; set it to a writable directory to enable
+ENV ACHEW_AUDIO_CACHE_DIR=""
 ENV BUILD_META="${BUILD_META}"
 
 # Container image metadata
